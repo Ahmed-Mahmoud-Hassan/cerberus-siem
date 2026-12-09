@@ -1,0 +1,534 @@
+"""ReportExporter — scan report export to PDF (fpdf2) / JSON (plan §6.3, FR-20 partial).
+
+Pure, Qt-free functions; the UI calls them through ``run_db`` so file I/O never runs
+on the GUI thread. fpdf2 core fonts are Latin-1 only, so all PDF text goes through
+``pdf_safe()``. Pass 4 adds ``export_alerts`` (filtered queue, PDF/CSV) and
+``export_case`` (investigation dossier, PDF/JSON).
+"""
+from __future__ import annotations
+
+import csv
+import json
+import math
+import os
+import socket
+import time
+from collections import Counter
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+from fpdf import FPDF
+
+from src.core.models import LogEvent, Note, ScanResult, SecurityAlert
+
+REPORT_VERSION = 1
+
+# palette (CLAUDE.md rule 4)
+_BG = (15, 23, 42)
+_SURFACE = (30, 41, 59)
+_BORDER = (51, 65, 85)
+_PRIMARY = (59, 130, 246)
+_PRIMARY_LIGHT = (96, 165, 250)
+_TEXT_DARK = (15, 23, 42)
+_MUTED = (100, 116, 139)
+_VERDICT_COLORS: dict[str, tuple[int, int, int]] = {
+    "MALICIOUS": (239, 68, 68), "CRITICAL": (239, 68, 68),
+    "SUSPICIOUS": (245, 158, 11), "HIGH": (245, 158, 11),
+    "MEDIUM": (59, 130, 246), "LOW": (100, 116, 139),
+    "CLEAN": (16, 185, 129), "ERROR": (100, 116, 139),
+}
+
+_PDF_REPLACEMENTS = {
+    "→": "->", "←": "<-", "·": "-", "•": "-", "…": "...", "—": "-", "–": "-", "✓": "v", "✗": "x",
+    "“": '"', "”": '"', "‘": "'", "’": "'", "≥": ">=", "≤": "<=", "×": "x", " ": " ",
+}
+
+
+def pdf_safe(text: Any) -> str:
+    """Map text to Latin-1 for fpdf2 core fonts (unknown characters become '?')."""
+    s = "" if text is None else str(text)
+    for k, v in _PDF_REPLACEMENTS.items():
+        s = s.replace(k, v)
+    return s.encode("latin-1", "replace").decode("latin-1")
+
+
+def format_size(n: int) -> str:
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 * 1024:
+        return f"{n / 1024:.0f} KB" if n >= 10 * 1024 else f"{n / 1024:.1f} KB"
+    return f"{n / 1048576:.1f} MB"
+
+
+def _iso(ts: float | None) -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts or time.time()))
+
+
+def scan_report_payload(results: Sequence[ScanResult]) -> dict[str, Any]:
+    counts = Counter(r.verdict for r in results)
+    return {
+        "report": "Cerberus SIEM - Malware Scan Report",
+        "report_version": REPORT_VERSION,
+        "generated_at": _iso(time.time()),
+        "host": socket.gethostname(),
+        "summary": {
+            "files": len(results),
+            "malicious": counts.get("MALICIOUS", 0), "suspicious": counts.get("SUSPICIOUS", 0),
+            "clean": counts.get("CLEAN", 0), "error": counts.get("ERROR", 0),
+            "batches": sorted({r.batch_id for r in results if r.batch_id}),
+        },
+        "results": [{**r.to_dict(), "scanned_at_iso": _iso(r.scanned_at)} for r in results],
+    }
+
+
+def export_scan_report(results: Sequence[ScanResult], path: str | os.PathLike[str], fmt: str = "pdf") -> str:
+    """Write the report and return its path. ``fmt`` is 'pdf' or 'json'."""
+    fmt = fmt.lower()
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if fmt == "json":
+        tmp = out.with_suffix(out.suffix + ".tmp")
+        tmp.write_text(json.dumps(scan_report_payload(results), indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, out)
+    elif fmt == "pdf":
+        _ScanReportPDF(results).render(out)
+    else:
+        raise ValueError(f"unsupported export format: {fmt!r}")
+    return str(out)
+
+
+# ---------------------------------------------------------------------------------- PDF
+class _ScanReportPDF(FPDF):
+    def __init__(self, results: Sequence[ScanResult]) -> None:
+        super().__init__(orientation="P", unit="mm", format="A4")
+        self.results = list(results)
+        self.subtitle = "Malware Scan Report - Isolated Raw-Byte Mode (YARA + SHA-256)"
+        self.generated = _iso(time.time())
+        self.set_auto_page_break(auto=True, margin=16)
+        self.set_margins(14, 14, 14)
+        self.set_title("Cerberus SIEM - Malware Scan Report")
+        self.set_author("Cerberus SIEM")
+        self.set_creator("Cerberus SIEM ReportExporter")
+
+    # -- chrome
+    def header(self) -> None:
+        self.set_fill_color(*_BG)
+        self.rect(0, 0, self.w, 24, style="F")
+        self._logo(14, 5, 14)
+        self.set_xy(31, 6.5)
+        self.set_text_color(248, 250, 252)
+        self.set_font("Helvetica", "B", 14)
+        self.cell(0, 6, "CERBERUS SIEM")
+        self.set_xy(31, 13)
+        self.set_font("Helvetica", "", 9)
+        self.set_text_color(148, 163, 184)
+        self.cell(0, 5, pdf_safe(self.subtitle))
+        self.set_xy(self.w - 80, 9.5)
+        self.set_font("Courier", "", 8)
+        self.cell(66, 5, pdf_safe(self.generated), align="R")
+        self.set_y(30)
+
+    def footer(self) -> None:
+        self.set_y(-11)
+        self.set_font("Helvetica", "", 7.5)
+        self.set_text_color(*_MUTED)
+        self.cell(0, 5, pdf_safe(f"Generated by Cerberus SIEM on {socket.gethostname()} - files were read as raw "
+                                 f"bytes only, never executed"), align="L")
+        self.cell(0, 5, f"Page {self.page_no()}/{{nb}}", align="R")
+
+    def _logo(self, x: float, y: float, size: float) -> None:
+        """Vector redraw of cerberus_logo.svg (hexagon + three bars) — no raster dependency."""
+        s = size / 64.0
+        pts = [(32 + 26 * math.cos(math.radians(a)), 32 + 26 * math.sin(math.radians(a))) for a in range(-90, 270, 60)]
+        self.set_draw_color(*_PRIMARY)
+        self.set_line_width(5 * s * 0.9)
+        self.polygon([(x + px * s, y + py * s) for px, py in pts], style="D")
+        self.set_fill_color(*_PRIMARY_LIGHT)
+        for bx, by, bh in ((22.5, 24.5, 15), (30, 20.5, 23), (37.5, 24.5, 15)):
+            self.rect(x + bx * s, y + by * s, 4 * s, bh * s, style="F", round_corners=True, corner_radius=2 * s)
+        self.set_line_width(0.2)
+
+    # -- building blocks
+    def _badge(self, text: str, x: float | None = None, y: float | None = None, h: float = 5.2,
+               key: str | None = None) -> float:
+        color = _VERDICT_COLORS.get((key or text).upper(), _MUTED)
+        self.set_font("Helvetica", "B", 7.5)
+        w = self.get_string_width(text) + 4.5
+        if x is not None and y is not None:
+            self.set_xy(x, y)
+        x0, y0 = self.get_x(), self.get_y()
+        self.set_fill_color(*color)
+        self.rect(x0, y0, w, h, style="F", round_corners=True, corner_radius=1)
+        self.set_text_color(255, 255, 255)
+        self.set_xy(x0, y0)
+        self.cell(w, h, pdf_safe(text), align="C")
+        return w
+
+    def _section(self, title: str) -> None:
+        self.ln(2)
+        self.set_font("Helvetica", "B", 10.5)
+        self.set_text_color(*_TEXT_DARK)
+        self.cell(0, 7, pdf_safe(title.upper()), new_x="LMARGIN", new_y="NEXT")
+        self.set_draw_color(*_PRIMARY)
+        self.set_line_width(0.5)
+        self.line(self.l_margin, self.get_y(), self.l_margin + 24, self.get_y())
+        self.set_line_width(0.2)
+        self.ln(3)
+
+    def _kv(self, key: str, value: str, mono: bool = False) -> None:
+        self.set_font("Helvetica", "B", 8.5)
+        self.set_text_color(*_MUTED)
+        self.cell(30, 5, pdf_safe(key))
+        self.set_font("Courier" if mono else "Helvetica", "", 8.5)
+        self.set_text_color(*_TEXT_DARK)
+        self.multi_cell(0, 5, pdf_safe(value), new_x="LMARGIN", new_y="NEXT")
+
+    # -- document
+    def render(self, out: Path) -> None:
+        self.alias_nb_pages()
+        self.add_page()
+        self._summary()
+        self._table()
+        for i, r in enumerate(self.results, start=1):
+            self._detail(i, r)
+        tmp = out.with_suffix(out.suffix + ".tmp")
+        self.output(str(tmp))
+        os.replace(tmp, out)
+
+    def _summary(self) -> None:
+        counts = Counter(r.verdict for r in self.results)
+        self._section("Batch Summary")
+        tiles = [("FILES", len(self.results), _PRIMARY), ("MALICIOUS", counts.get("MALICIOUS", 0), _VERDICT_COLORS["MALICIOUS"]),
+                 ("SUSPICIOUS", counts.get("SUSPICIOUS", 0), _VERDICT_COLORS["SUSPICIOUS"]),
+                 ("CLEAN", counts.get("CLEAN", 0), _VERDICT_COLORS["CLEAN"]), ("ERROR", counts.get("ERROR", 0), _MUTED)]
+        gap = 3
+        w = (self.epw - gap * (len(tiles) - 1)) / len(tiles)
+        y = self.get_y()
+        for i, (name, value, color) in enumerate(tiles):
+            x = self.l_margin + i * (w + gap)
+            self.set_draw_color(226, 232, 240)
+            self.set_fill_color(248, 250, 252)
+            self.rect(x, y, w, 17, style="DF", round_corners=True, corner_radius=1.5)
+            self.set_fill_color(*color)
+            self.rect(x, y, 1.4, 17, style="F")
+            self.set_xy(x + 4, y + 2.5)
+            self.set_font("Helvetica", "B", 7)
+            self.set_text_color(*_MUTED)
+            self.cell(w - 6, 4, name)
+            self.set_xy(x + 4, y + 7.5)
+            self.set_font("Helvetica", "B", 15)
+            self.set_text_color(*color)
+            self.cell(w - 6, 7, str(value))
+        self.set_y(y + 21)
+        batches = sorted({r.batch_id for r in self.results if r.batch_id})
+        total_ms = sum(r.duration_ms for r in self.results)
+        self._kv("Batch ID(s)", ", ".join(batches) or "-", mono=True)
+        self._kv("Scan time", f"{total_ms / 1000:.2f}s total (sum of per-file scan durations)")
+        self._kv("Engine", "yara_x raw-byte matching + SHA-256 Threat DB lookup (offline, zero execution)")
+
+    def _table(self) -> None:
+        self._section("Scan Results")
+        cols = [("#", 8), ("FILE NAME", 62), ("VERDICT", 26), ("TYPE", 44), ("SIZE", 20), ("TIME", 0)]
+        cols[-1] = ("TIME", self.epw - sum(w for _, w in cols[:-1]))
+        self.set_fill_color(*_SURFACE)
+        self.set_text_color(203, 213, 225)
+        self.set_font("Helvetica", "B", 7.5)
+        for name, w in cols:
+            self.cell(w, 7, name, fill=True, align="R" if name in ("SIZE", "TIME") else "L")
+        self.ln()
+        for i, r in enumerate(self.results, start=1):
+            if self.will_page_break(7):
+                self.add_page()
+            y = self.get_y()
+            if i % 2 == 0:
+                self.set_fill_color(248, 250, 252)
+                self.rect(self.l_margin, y, self.epw, 7, style="F")
+            self.set_text_color(*_TEXT_DARK)
+            self.set_font("Helvetica", "", 8)
+            self.cell(cols[0][1], 7, str(i))
+            self.set_font("Courier", "", 8)
+            name = r.file_name if len(r.file_name) <= 34 else r.file_name[:31] + "..."
+            self.cell(cols[1][1], 7, pdf_safe(name))
+            x = self.get_x()
+            self._badge(r.verdict, x, y + 0.9)
+            self.set_xy(x + cols[2][1], y)
+            self.set_text_color(*_TEXT_DARK)
+            self.set_font("Helvetica", "", 8)
+            self.cell(cols[3][1], 7, pdf_safe(r.file_type[:28]))
+            self.cell(cols[4][1], 7, format_size(r.file_size), align="R")
+            self.set_font("Courier", "", 8)
+            self.cell(cols[5][1], 7, f"{r.duration_ms / 1000:.2f}s", align="R")
+            self.ln()
+        self.set_draw_color(*_BORDER)
+        self.line(self.l_margin, self.get_y(), self.l_margin + self.epw, self.get_y())
+
+    def _detail(self, n: int, r: ScanResult) -> None:
+        if self.will_page_break(60):
+            self.add_page()
+        self.ln(4)
+        color = _VERDICT_COLORS.get(r.verdict, _MUTED)
+        y = self.get_y()
+        self.set_fill_color(*color)
+        self.rect(self.l_margin, y, 1.4, 8, style="F")
+        self.set_xy(self.l_margin + 4, y + 1.2)
+        self.set_font("Helvetica", "B", 10)
+        self.set_text_color(*_TEXT_DARK)
+        title = pdf_safe(f"{n}. {r.file_name}")
+        self.cell(self.get_string_width(title) + 3, 5.6, title)
+        self._badge(f"VERDICT: {r.verdict}", self.get_x(), y + 1.4, key=r.verdict)
+        self.set_y(y + 10)
+        self._kv("Path", r.file_path, mono=True)
+        self._kv("Size / Type", f"{format_size(r.file_size)} ({r.file_size:,} bytes) - {r.file_type}")
+        self._kv("Scanned", f"{_iso(r.scanned_at)} - {r.duration_ms} ms")
+        self._kv("SHA-256", r.sha256 or "-", mono=True)
+        self._kv("Threat DB", f"Match: Threat DB #{r.hash_match_id}" if r.hash_match_id is not None
+                 else "No Threat DB Match")
+        if r.alert_id is not None:
+            self._kv("Alert", f"#{r.alert_id} (File Scanner)")
+        if r.error:
+            self._kv("Error", r.error)
+        if r.verdict == "ERROR":
+            return
+        self.set_font("Helvetica", "B", 8.5)
+        self.set_text_color(*_MUTED)
+        self.cell(0, 6, f"MATCHED YARA RULES ({len(r.yara_matches)})", new_x="LMARGIN", new_y="NEXT")
+        if not r.yara_matches:
+            self.set_font("Helvetica", "", 8.5)
+            self.set_text_color(16, 120, 90)
+            self.cell(0, 5, "0 YARA signatures matched - file passed local static inspection",
+                      new_x="LMARGIN", new_y="NEXT")
+            return
+        for m in r.yara_matches:
+            if self.will_page_break(22):
+                self.add_page()
+            y = self.get_y()
+            x = self.l_margin + 3
+            self.set_xy(x, y)
+            self.set_font("Courier", "B", 9)
+            self.set_text_color(*_TEXT_DARK)
+            rule = pdf_safe(m.rule)
+            self.cell(self.get_string_width(rule) + 3, 5.4, rule)
+            self._badge(m.severity, self.get_x(), y + 0.2)
+            self.set_xy(x, y + 6)
+            self.set_font("Courier", "", 8)
+            self.set_text_color(71, 85, 105)
+            self.multi_cell(self.epw - 3, 4.4, pdf_safe(f"Offset 0x{m.offset:04X} - Strings: {', '.join(m.strings) or '-'}"),
+                            new_x="LMARGIN", new_y="NEXT")
+            self.set_x(x)
+            self.set_font("Helvetica", "", 8)
+            meta = f"Author: {m.author or '-'} - Rule Severity: {m.severity}"
+            if m.description:
+                meta += f" ({m.description})"
+            self.multi_cell(self.epw - 3, 4.4, pdf_safe(meta), new_x="LMARGIN", new_y="NEXT")
+            if m.preview_hex:
+                self.set_x(x)
+                self.set_fill_color(241, 245, 249)
+                self.set_font("Courier", "", 8)
+                self.set_text_color(29, 78, 216)
+                self.multi_cell(self.epw - 3, 5, pdf_safe(f"0x{m.offset:04X}: {m.preview_hex}   |{m.preview_ascii}|"),
+                                fill=True, new_x="LMARGIN", new_y="NEXT")
+            self.ln(2)
+
+
+# ---------------------------------------------------------------------------------- alerts queue (Pass 4, FR-20)
+ALERT_CSV_FIELDS = ("display_id", "id", "severity", "category", "title", "summary", "source", "status",
+                    "host", "source_ip", "username", "file_path", "rule_id", "rule_ref", "assignee",
+                    "created_at_iso", "resolved_at_iso")
+
+
+def _alert_row(a: SecurityAlert) -> dict[str, Any]:
+    d = a.to_dict()
+    d["created_at_iso"] = _iso(a.created_at)
+    d["resolved_at_iso"] = _iso(a.resolved_at) if a.resolved_at else ""
+    return d
+
+
+def export_alerts(alerts: Sequence[SecurityAlert], filters_desc: str, path: str | os.PathLike[str],
+                  fmt: str = "pdf") -> str:
+    """Exactly the rows of the filtered Alerts view; ``filters_desc`` goes in the PDF header."""
+    fmt = fmt.lower()
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(out.suffix + ".tmp")
+    if fmt == "csv":
+        with open(tmp, "w", encoding="utf-8-sig", newline="") as fh:   # BOM → Excel-friendly UTF-8
+            w = csv.DictWriter(fh, fieldnames=ALERT_CSV_FIELDS, extrasaction="ignore")
+            w.writeheader()
+            for a in alerts:
+                w.writerow(_alert_row(a))
+        os.replace(tmp, out)
+    elif fmt == "pdf":
+        _AlertsPDF(alerts, filters_desc).render(out)
+    else:
+        raise ValueError(f"unsupported export format: {fmt!r}")
+    return str(out)
+
+
+class _AlertsPDF(_ScanReportPDF):
+    def __init__(self, alerts: Sequence[SecurityAlert], filters_desc: str) -> None:
+        super().__init__([])
+        self.alerts = list(alerts)
+        self.filters_desc = filters_desc
+        self.subtitle = "Security Alerts & Incidents - Filtered View Export"
+        self.set_title("Cerberus SIEM - Alerts Export")
+
+    def render(self, out: Path) -> None:
+        self.alias_nb_pages()
+        self.add_page(orientation="L")
+        self._section("Filters")
+        self._kv("Active filters", self.filters_desc or "None (all alerts)")
+        counts = Counter(a.severity for a in self.alerts)
+        self._kv("Rows", f"{len(self.alerts)} alert(s) - " + ", ".join(
+            f"{k}: {counts.get(k, 0)}" for k in ("CRITICAL", "HIGH", "MEDIUM", "LOW")))
+        self._section("Alerts")
+        cols = [("ID", 24), ("SEVERITY", 24), ("CATEGORY", 36), ("TRIGGER SUMMARY", 0), ("SOURCE", 26),
+                ("STATUS", 24), ("DETECTED AT", 36)]
+        cols[3] = ("TRIGGER SUMMARY", self.epw - sum(w for _, w in cols))
+        self._header_row(cols)
+        for i, a in enumerate(self.alerts):
+            if self.will_page_break(8):
+                self.add_page(orientation="L")
+                self._header_row(cols)
+            y = self.get_y()
+            if a.severity == "CRITICAL":
+                self.set_fill_color(254, 226, 226)
+                self.rect(self.l_margin, y, self.epw, 8, style="F")
+            elif i % 2:
+                self.set_fill_color(248, 250, 252)
+                self.rect(self.l_margin, y, self.epw, 8, style="F")
+            self.set_text_color(*_TEXT_DARK)
+            self.set_font("Courier", "B", 8)
+            self.cell(cols[0][1], 8, pdf_safe(a.display_id))
+            x = self.get_x()
+            self._badge(a.severity, x, y + 1.4)
+            self.set_xy(x + cols[1][1], y)
+            self.set_text_color(*_TEXT_DARK)
+            self.set_font("Helvetica", "", 8)
+            self.cell(cols[2][1], 8, pdf_safe(a.category))
+            summary = a.summary if len(a.summary) <= 95 else a.summary[:92] + "..."
+            self.cell(cols[3][1], 8, pdf_safe(summary))
+            self.cell(cols[4][1], 8, pdf_safe(a.source))
+            self.cell(cols[5][1], 8, pdf_safe("New Alert" if a.status == "Open" else a.status))
+            self.set_font("Courier", "", 8)
+            self.cell(cols[6][1], 8, _iso(a.created_at))
+            self.ln()
+        if not self.alerts:
+            self.set_font("Helvetica", "I", 9)
+            self.cell(0, 8, "No alerts match the active filters.")
+        tmp = out.with_suffix(out.suffix + ".tmp")
+        self.output(str(tmp))
+        os.replace(tmp, out)
+
+    def _header_row(self, cols: list[tuple[str, float]]) -> None:
+        self.set_fill_color(*_SURFACE)
+        self.set_text_color(203, 213, 225)
+        self.set_font("Helvetica", "B", 7.5)
+        for name, w in cols:
+            self.cell(w, 7, name, fill=True)
+        self.ln()
+
+
+# ---------------------------------------------------------------------------------- case dossier (Pass 4, FR-20)
+def case_payload(alert: SecurityAlert, notes: Sequence[Note], logs: Sequence[LogEvent],
+                 scan: ScanResult | None, purged_log_ids: Sequence[int] = ()) -> dict[str, Any]:
+    try:
+        evidence: Any = json.loads(alert.evidence_json or "{}")
+    except ValueError:
+        evidence = alert.evidence_json
+    return {
+        "report": "Cerberus SIEM - Incident Case Dossier", "report_version": REPORT_VERSION,
+        "generated_at": _iso(time.time()), "host": socket.gethostname(),
+        "case": {**_alert_row(alert), "evidence": evidence},
+        "notes": [{**n.to_dict(), "created_at_iso": _iso(n.created_at)}
+                  for n in sorted(notes, key=lambda n: (n.created_at, n.id or 0))],
+        "correlated_logs": [{**e.to_dict(), "ts_iso": _iso(e.ts)} for e in logs],
+        "purged_log_ids": list(purged_log_ids),
+        "scan_result": {**scan.to_dict(), "scanned_at_iso": _iso(scan.scanned_at)} if scan else None,
+    }
+
+
+def export_case(alert: SecurityAlert, notes: Sequence[Note], logs: Sequence[LogEvent], scan: ScanResult | None,
+                path: str | os.PathLike[str], fmt: str = "pdf", purged_log_ids: Sequence[int] = ()) -> str:
+    fmt = fmt.lower()
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if fmt == "json":
+        tmp = out.with_suffix(out.suffix + ".tmp")
+        tmp.write_text(json.dumps(case_payload(alert, notes, logs, scan, purged_log_ids), indent=2,
+                                  ensure_ascii=False, default=str), encoding="utf-8")
+        os.replace(tmp, out)
+    elif fmt == "pdf":
+        _CasePDF(alert, notes, logs, scan, purged_log_ids).render(out)
+    else:
+        raise ValueError(f"unsupported export format: {fmt!r}")
+    return str(out)
+
+
+class _CasePDF(_ScanReportPDF):
+    def __init__(self, alert: SecurityAlert, notes: Sequence[Note], logs: Sequence[LogEvent],
+                 scan: ScanResult | None, purged: Sequence[int]) -> None:
+        super().__init__([scan] if scan else [])
+        self.alert, self.notes, self.logs, self.scan, self.purged = alert, list(notes), list(logs), scan, list(purged)
+        self.subtitle = f"Incident Case Dossier - Case #{alert.id}"
+        self.set_title(f"Cerberus SIEM - Case #{alert.id}")
+
+    def render(self, out: Path) -> None:
+        a = self.alert
+        self.alias_nb_pages()
+        self.add_page()
+        y = self.get_y()
+        color = _VERDICT_COLORS.get(a.severity, _MUTED)
+        self.set_fill_color(*color)
+        self.rect(self.l_margin, y, 1.4, 9, style="F")
+        self.set_xy(self.l_margin + 4, y + 1.5)
+        self.set_font("Helvetica", "B", 12)
+        self.set_text_color(*_TEXT_DARK)
+        title = pdf_safe(f"{a.display_id}  {a.title}")
+        self.cell(min(self.get_string_width(title) + 3, self.epw - 40), 6, title)
+        self._badge(a.severity, self.get_x(), y + 1.8)
+        self.set_y(y + 12)
+        self._section("Case Summary")
+        self._kv("Status", f"{a.status}" + (f" (assigned to {a.assignee})" if a.assignee else ""))
+        self._kv("Detected", _iso(a.created_at))
+        if a.resolved_at:
+            self._kv("Resolved", _iso(a.resolved_at))
+        self._kv("Rule", f"{a.rule_id} ({a.rule_ref})", mono=True)
+        self._kv("Category", a.category)
+        self._kv("Source", a.source)
+        for key, val in (("Host", a.host), ("Source IP", a.source_ip), ("User", a.username), ("File", a.file_path)):
+            if val:
+                self._kv(key, val, mono=key in ("Source IP", "File"))
+        self._kv("Trigger", a.summary)
+        if self.scan is not None:
+            self._section("Target Artifact & YARA Evidence")
+            s = self.scan
+            self._kv("File", s.file_path, mono=True)
+            self._kv("Size / Type", f"{format_size(s.file_size)} - {s.file_type}")
+            self._kv("SHA-256", s.sha256, mono=True)
+            self._kv("Verdict", s.verdict)
+            for m in s.yara_matches:
+                self._kv("YARA", f"{m.rule} [{m.severity}] offset 0x{m.offset:04X} - {', '.join(m.strings)}",
+                         mono=True)
+        self._section(f"Correlated Log Events ({len(self.logs) + len(self.purged)})")
+        if not self.logs and not self.purged:
+            self._kv("-", "No linked log events")
+        for e in self.logs[:200]:
+            self._kv(time.strftime("%m-%d %H:%M:%S", time.localtime(e.ts)),
+                     f"{e.event_id or '-'} {e.host or ''} {e.source_ip or ''} - {e.summary}", mono=True)
+        for lid in self.purged:
+            self._kv("purged", f"log #{lid} purged by retention")
+        self._section(f"Investigation Notes Timeline ({len(self.notes)})")
+        for n in sorted(self.notes, key=lambda n: (n.created_at, n.id or 0)):
+            self._kv(time.strftime("%m-%d %H:%M:%S", time.localtime(n.created_at)), f"[{n.author_role}] {n.body}")
+        self._section("Raw Evidence Payload")
+        self.set_font("Courier", "", 7.5)
+        self.set_text_color(51, 65, 85)
+        try:
+            raw = json.dumps(json.loads(a.evidence_json or "{}"), indent=2, ensure_ascii=False)
+        except ValueError:
+            raw = a.evidence_json
+        self.multi_cell(0, 3.8, pdf_safe(raw[:12000]), new_x="LMARGIN", new_y="NEXT")
+        tmp = out.with_suffix(out.suffix + ".tmp")
+        self.output(str(tmp))
+        os.replace(tmp, out)

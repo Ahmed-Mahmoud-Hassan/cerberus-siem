@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# PyInstaller output (the exe is published on GitHub Releases, not committed)
+build/
+dist/
+*.zip
+
+# Runtime data — siem_logs.db holds real event logs from the machine it ran on
+siem_logs.db
+siem_logs.db-wal
+siem_logs.db-shm
+*.db-journal
+logs/
+exports/
+
+# Profiler / scratch output
+*.out
+*.prof
+
+# Editors and OS
+.vscode/
+.idea/
+.claude/settings.local.json
+Thumbs.db
+Desktop.ini

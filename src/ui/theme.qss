@@ -1,0 +1,659 @@
+/* =====================================================================
+   Cerberus SIEM — Deep Slate theme (template: dollar-brace placeholders are filled by theme.py)
+   ===================================================================== */
+
+* {
+    font-family: ${font_ui};
+    color: ${text};
+    outline: 0;
+}
+
+QMainWindow, QDialog, #CentralWidget, #Page, QStackedWidget#PageStack, #ScrollContent {
+    background: ${bg};
+}
+QStackedWidget { background: transparent; }
+QScrollArea { background: transparent; border: none; }
+QLabel { background: transparent; }
+
+/* ---------------------------------------------------------------- typography */
+QLabel[role="page-title"] {
+    font-family: ${font_display};
+    font-size: 22px;
+    font-weight: 700;
+    color: ${text};
+}
+QLabel[role="card-title"] {
+    font-family: ${font_display};
+    font-size: 17px;
+    font-weight: 700;
+    color: ${text};
+}
+QLabel[role="section-label"] {
+    font-size: 11px;
+    font-weight: 600;
+    color: ${text_muted};
+}
+QLabel[role="muted"] { color: ${text_muted}; }
+QLabel[role="faint"] { color: ${text_faint}; }
+QLabel[role="mono"] { font-family: ${font_mono}; font-size: 12px; color: ${text_soft}; }
+QLabel[role="mono-muted"] { font-family: ${font_mono}; font-size: 12px; color: ${text_muted}; }
+QLabel[role="link"] { color: ${primary_light}; }
+QLabel[role="empty-title"] { font-size: 15px; font-weight: 700; color: ${text}; }
+
+/* ---------------------------------------------------------------- sidebar */
+#Sidebar {
+    background: ${bg};
+    border-right: 1px solid ${border};
+}
+#BrandName {
+    font-family: ${font_display};
+    font-size: 19px;
+    font-weight: 600;
+    color: ${text};
+}
+QPushButton#NavButton {
+    text-align: left;
+    padding: 8px 12px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: ${text_soft};
+    font-size: 13px;
+    font-weight: 500;
+}
+QPushButton#NavButton:hover { background: ${surface}; color: ${text}; }
+QPushButton#NavButton:checked {
+    background: ${primary};
+    border: 1px solid ${primary_light};
+    color: #FFFFFF;
+    font-weight: 600;
+}
+QLabel#AlertBadge {
+    background: ${critical_tint};
+    color: ${critical_light};
+    border: 1px solid ${critical};
+    border-radius: 9px;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 0px 5px;
+}
+#TelemetryFooter { border-top: 1px solid ${border}; }
+QLabel#TelemetryBox {
+    background: ${bg};
+    border: 1px solid ${border};
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-family: ${font_mono};
+    font-size: 11px;
+    color: ${text_muted};
+}
+
+/* ---------------------------------------------------------------- top bar */
+#TopBar {
+    background: ${bg};
+    border-bottom: 1px solid ${border};
+}
+QPushButton#CollectorPill {
+    background: ${surface};
+    border: 1px solid ${border};
+    border-radius: 6px;
+    padding: 5px 12px 5px 10px;
+    font-size: 12px;
+    font-weight: 500;
+    color: ${text};
+    text-align: left;
+}
+QPushButton#CollectorPill:hover { border-color: ${border_strong}; }
+QPushButton#CollectorPill::menu-indicator { image: none; width: 0px; }
+QLabel#RateBadge {
+    font-family: ${font_mono};
+    font-size: 12px;
+    color: ${text_muted};
+}
+
+/* ---------------------------------------------------------------- cards */
+QFrame[role="card"] {
+    background: ${surface};
+    border: 1px solid ${border};
+    border-radius: 10px;
+}
+QFrame[role="card"][accent="critical"] { border: 1px solid ${critical}; }
+QFrame[role="inset"] {
+    background: ${bg};
+    border: 1px solid ${border};
+    border-radius: 8px;
+}
+QFrame[role="divider"] {
+    background: ${border};
+    border: none;
+    max-height: 1px;
+    min-height: 1px;
+}
+QFrame[role="dropzone"] {
+    background: ${surface};
+    border: 2px dashed ${primary};
+    border-radius: 10px;
+}
+QLabel[role="icon-tile"] {
+    background: ${primary_bg};
+    border: 1px solid ${primary};
+    border-radius: 8px;
+}
+QLabel[role="icon-tile-muted"] {
+    background: ${bg};
+    border: 1px solid ${border};
+    border-radius: 8px;
+}
+
+/* ---------------------------------------------------------------- buttons */
+QPushButton {
+    background: ${surface};
+    border: 1px solid ${border};
+    border-radius: 6px;
+    padding: 7px 14px;
+    color: ${text};
+    font-size: 13px;
+    font-weight: 600;
+}
+QPushButton:hover { background: ${surface_hover}; border-color: ${border_strong}; }
+QPushButton:pressed { background: ${bg}; }
+QPushButton:focus { border-color: ${primary}; }
+QPushButton:disabled { color: ${text_faint}; background: ${surface_alt}; border-color: ${surface_hover}; }
+
+QPushButton[variant="primary"] {
+    background: ${primary};
+    border: 1px solid ${primary};
+    color: #FFFFFF;
+}
+QPushButton[variant="primary"]:hover { background: ${primary_hover}; border-color: ${primary_light}; }
+QPushButton[variant="primary"]:pressed { background: ${primary_pressed}; }
+QPushButton[variant="primary"]:disabled { background: ${primary_tint}; border-color: ${primary_tint}; color: ${text_muted}; }
+
+QPushButton[variant="danger"] {
+    background: transparent;
+    border: 1px solid ${critical};
+    color: ${critical_light};
+}
+QPushButton[variant="danger"]:hover { background: ${critical_tint}; }
+
+QPushButton[variant="ghost"] {
+    background: transparent;
+    border: none;
+    color: ${primary_light};
+    padding: 4px 6px;
+}
+QPushButton[variant="ghost"]:hover { color: ${text}; }
+
+QPushButton[variant="icon"] {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 4px;
+}
+QPushButton[variant="icon"]:hover { background: ${surface_hover}; border-color: ${border}; }
+
+QPushButton[state="success"] {
+    background: ${success_tint};
+    border: 1px solid ${success};
+    color: ${success_light};
+}
+
+/* ---------------------------------------------------------------- inputs */
+QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QDateTimeEdit {
+    background: ${bg};
+    border: 1px solid ${border};
+    border-radius: 6px;
+    padding: 6px 10px;
+    color: ${text};
+    selection-background-color: ${primary};
+    font-size: 13px;
+}
+QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QDateTimeEdit:focus {
+    border: 1px solid ${primary};
+}
+QLineEdit[state="dirty"], QSpinBox[state="dirty"] { border: 1px solid ${warning}; }
+QLineEdit:disabled, QSpinBox:disabled { color: ${text_faint}; }
+QSpinBox::up-button, QSpinBox::down-button { width: 0px; border: none; }
+
+QComboBox {
+    background: ${bg};
+    border: 1px solid ${border};
+    border-radius: 6px;
+    padding: 6px 30px 6px 12px;
+    color: ${text};
+    font-size: 13px;
+    font-weight: 600;
+    min-height: 18px;
+}
+QComboBox:hover { border-color: ${border_strong}; }
+QComboBox:focus, QComboBox:on, QComboBox[state="active"] { border: 1px solid ${primary}; }
+QComboBox::drop-down { border: none; width: 26px; subcontrol-position: center right; }
+QComboBox::down-arrow { image: url("${icon_chevron_down}"); width: 14px; height: 14px; }
+QComboBox::down-arrow:on { image: url("${icon_chevron_up}"); }
+QComboBox QAbstractItemView {
+    background: ${surface};
+    border: 1px solid ${border};
+    border-radius: 6px;
+    padding: 4px;
+    selection-background-color: ${primary_tint};
+    selection-color: #FFFFFF;
+    outline: 0;
+}
+QComboBox QAbstractItemView::item { min-height: 30px; padding: 0px 10px; border-radius: 4px; }
+QComboBox QAbstractItemView::item:hover { background: ${surface_hover}; }
+
+/* ---------------------------------------------------------------- progress */
+QProgressBar {
+    background: ${bg};
+    border: 1px solid ${border};
+    border-radius: 3px;
+    max-height: 6px;
+    min-height: 6px;
+    text-align: center;
+    color: transparent;
+}
+QProgressBar::chunk { background: ${primary}; border-radius: 2px; }
+QProgressBar[severity="HIGH"]::chunk { background: ${warning}; }
+QProgressBar[severity="CRITICAL"]::chunk { background: ${critical}; }
+QProgressBar[severity="LOW"]::chunk { background: ${border_strong}; }
+QProgressBar[severity="SUCCESS"]::chunk { background: ${success}; }
+
+/* ---------------------------------------------------------------- scrollbars */
+QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
+QScrollBar::handle:vertical { background: ${border}; border-radius: 3px; min-height: 28px; }
+QScrollBar::handle:vertical:hover { background: ${border_strong}; }
+QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
+QScrollBar::handle:horizontal { background: ${border}; border-radius: 3px; min-width: 28px; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0px; height: 0px; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+
+/* ---------------------------------------------------------------- tooltip & menu */
+QToolTip {
+    background: ${bg};
+    color: ${text};
+    border: 1px solid ${border};
+    border-radius: 6px;
+    padding: 6px 8px;
+    font-size: 12px;
+}
+QMenu {
+    background: ${surface};
+    border: 1px solid ${border};
+    border-radius: 8px;
+    padding: 6px;
+}
+QMenu::item { padding: 8px 28px 8px 12px; border-radius: 5px; color: ${text}; font-size: 13px; }
+QMenu::item:selected { background: ${surface_hover}; }
+QMenu::item:disabled { color: ${text_faint}; }
+QMenu::separator { height: 1px; background: ${border}; margin: 5px 4px; }
+QMenu::icon { padding-left: 8px; }
+
+/* ---------------------------------------------------------------- tables */
+QTableView {
+    background: ${surface};
+    alternate-background-color: ${surface};
+    border: none;
+    gridline-color: ${border};
+    selection-background-color: ${primary_tint};
+    selection-color: #FFFFFF;
+    font-size: 13px;
+}
+QTableView::item { border-bottom: 1px solid ${border}; padding: 0px 8px; }
+QTableView::item:selected { background: ${primary_tint}; }
+QHeaderView { background: ${surface}; border: none; }
+QHeaderView::section {
+    background: ${surface};
+    color: ${text_muted};
+    border: none;
+    border-bottom: 1px solid ${border};
+    padding: 12px 10px;
+    font-size: 11px;
+    font-weight: 600;
+}
+QTableCornerButton::section { background: ${surface}; border: none; }
+
+/* ---------------------------------------------------------------- tabs */
+QTabBar { background: transparent; }
+QTabBar::tab {
+    background: transparent;
+    color: ${text_muted};
+    padding: 12px 16px;
+    border: none;
+    border-bottom: 2px solid transparent;
+    font-size: 13px;
+    font-weight: 500;
+}
+QTabBar::tab:hover { color: ${text}; }
+QTabBar::tab:selected { color: ${text}; font-weight: 600; border-bottom: 2px solid ${primary}; }
+QTabWidget::pane { border: none; }
+
+/* ---------------------------------------------------------------- badges & pills */
+QLabel[role="badge"] {
+    border-radius: 4px;
+    padding: 2px 7px;
+    font-size: 11px;
+    font-weight: 600;
+    border: 1px solid ${border_strong};
+    color: ${text_soft};
+    background: transparent;
+}
+QLabel[role="badge"][severity="CRITICAL"], QLabel[role="badge"][severity="MALICIOUS"] {
+    color: ${critical_light}; background: ${critical_tint}; border: 1px solid ${critical};
+}
+QLabel[role="badge"][severity="HIGH"], QLabel[role="badge"][severity="WARNING"], QLabel[role="badge"][severity="SUSPICIOUS"] {
+    color: ${warning_light}; background: ${warning_tint}; border: 1px solid ${warning};
+}
+QLabel[role="badge"][severity="MEDIUM"], QLabel[role="badge"][severity="INFO"], QLabel[role="badge"][severity="SCANNING"] {
+    color: #93C5FD; background: ${primary_bg}; border: 1px solid ${primary};
+}
+QLabel[role="badge"][severity="CLEAN"], QLabel[role="badge"][severity="SUCCESS"] {
+    color: ${success_light}; background: ${success_tint}; border: 1px solid ${success};
+}
+QLabel[role="chip"] {
+    font-family: ${font_mono};
+    font-size: 11px;
+    color: ${primary_light};
+    background: ${bg};
+    border: 1px solid ${border};
+    border-radius: 4px;
+    padding: 2px 8px;
+}
+QLabel[role="chip"][state="success"] { color: ${success}; border-color: ${success_tint}; }
+QLabel[role="chip"][state="warning"] { color: ${warning}; border-color: ${warning}; background: ${warning_tint}; }
+QLabel[role="chip"][state="critical"] { color: ${critical_light}; border-color: ${critical}; background: ${critical_tint}; }
+
+QFrame[role="pill"] {
+    background: ${surface};
+    border: 1px solid ${border};
+    border-radius: 6px;
+}
+QFrame[role="pill"][state="active"] { background: ${success_tint}; border-color: ${success}; }
+QFrame[role="pill"][state="paused"] { background: ${warning_tint}; border-color: ${warning}; }
+QLabel[role="dot"] { border-radius: 4px; min-width: 8px; max-width: 8px; min-height: 8px; max-height: 8px; }
+QLabel[role="dot"][state="active"] { background: ${success}; }
+QLabel[role="dot"][state="degraded"], QLabel[role="dot"][state="reconnecting"], QLabel[role="dot"][state="paused"] { background: ${warning}; }
+QLabel[role="dot"][state="stopped"] { background: ${critical}; }
+QLabel[role="dot"][state="idle"] { background: ${text_faint}; }
+
+/* ---------------------------------------------------------------- banners & toasts */
+QFrame[role="banner"] { border-radius: 8px; border: 1px solid ${border}; background: ${bg}; }
+QFrame[role="banner"][state="valid"] { background: ${success_tint}; border-color: ${success}; }
+QFrame[role="banner"][state="invalid"] { background: ${critical_tint}; border-color: ${critical}; }
+QFrame[role="banner"][state="warning"] { background: ${warning_tint}; border-color: ${warning}; }
+QFrame[role="banner"][state="info"] { background: ${primary_bg}; border-color: ${primary}; }
+QLabel[role="banner-text"] { font-family: ${font_mono}; font-size: 12px; color: ${text}; }
+
+QFrame#Toast {
+    background: ${surface};
+    border: 1px solid ${border_strong};
+    border-radius: 8px;
+}
+QFrame#Toast[state="success"] { border-color: ${success}; }
+QFrame#Toast[state="error"] { border-color: ${critical}; }
+QFrame#Toast[state="warning"] { border-color: ${warning}; }
+
+/* ---------------------------------------------------------------- modal dialogs */
+QDialog#ModalDialog { background: ${surface}; border: 1px solid ${border_strong}; }
+#ModalHeader { border-bottom: 1px solid ${border}; }
+#ModalFooter { border-top: 1px solid ${border}; background: ${surface}; }
+QLabel#ModalTitle { font-family: ${font_display}; font-size: 17px; font-weight: 600; color: ${text}; }
+QLabel#ModalBody { font-size: 13px; color: ${text_soft}; }
+#ModalOverlay { background: ${overlay}; }
+
+/* ---------------------------------------------------------------- json / code */
+QPlainTextEdit[role="code"] {
+    background: ${bg};
+    border: 1px solid ${border};
+    border-radius: 8px;
+    font-family: ${font_mono};
+    font-size: 12px;
+    color: ${text_soft};
+    padding: 10px 12px;
+}
+
+/* ---------------------------------------------------------------- Pass 2: Log Explorer */
+QLineEdit#SearchBox { padding-left: 6px; font-size: 13px; }
+QPushButton[variant="accent"] {
+    color: ${primary_light};
+    border: 1px solid ${primary};
+    background: ${primary_bg};
+}
+QPushButton[variant="accent"]:hover { background: ${primary_tint}; }
+
+QPushButton#LiveTail {
+    background: ${surface};
+    border: 1px solid ${border};
+    border-radius: 6px;
+    padding: 0px;
+}
+QPushButton#LiveTail[state="on"] { background: ${success_tint}; border-color: ${success}; }
+QPushButton#LiveTail[state="paused"] { background: ${warning_tint}; border-color: ${warning}; }
+QPushButton#LiveTail[state="on"]:hover { border-color: ${success_light}; }
+QPushButton#LiveTail[state="paused"]:hover { border-color: ${warning_light}; }
+QPushButton#LiveTail QLabel { font-size: 13px; font-weight: 600; }
+QPushButton#LiveTail QLabel[state="on"] { color: ${success_light}; }
+QPushButton#LiveTail QLabel[state="paused"] { color: ${warning_light}; }
+
+QTableView#LogTable { color: ${text}; }
+QTableView#LogTable::item:hover { background: ${surface_hover}; }
+QTableView#LogTable::item:selected { background: ${primary_tint}; color: #FFFFFF; }
+#TableFooter { border-top: 1px solid ${border}; }
+QSplitter#PageSplitter::handle { background: transparent; }
+
+QLabel[role="value"] { font-size: 14px; color: ${text}; }
+QLabel[role="value-mono"] { font-family: ${font_mono}; font-size: 13px; color: ${text}; }
+QLabel[role="value-muted"] { font-size: 13px; color: ${text_muted}; }
+QLabel[role="value-muted-mono"] { font-family: ${font_mono}; font-size: 13px; color: ${text_muted}; }
+QLabel[role="value-link"] { font-family: ${font_mono}; font-size: 13px; color: ${primary_light}; }
+QLabel[role="value-link-mono"] { font-family: ${font_mono}; font-size: 13px; color: ${primary_light}; }
+QLabel[role="value-critical"] { font-size: 14px; color: ${critical_light}; }
+QLabel[role="value-accent"] { font-size: 14px; color: ${primary_light}; }
+QTabWidget#InspectorTabs::pane { border: none; border-top: 1px solid ${border}; }
+QTabWidget#InspectorTabs QTabBar::tab:first { margin-left: 20px; }
+
+/* ---------------------------------------------------------------- Pass 3: File Scanner (3A–3E) + Quick Scan (1E) */
+QLabel[role="pill-mono"] { font-family: ${font_mono}; font-size: 12px; color: ${text_soft}; }
+QLabel[role="pill-success"] { font-size: 12px; font-weight: 600; color: ${success_light}; }
+QFrame[role="dropzone"][state="hover"] { background: ${primary_bg}; border: 2px dashed ${primary_light}; }
+QLabel[role="dropzone-title"] { font-size: 15px; font-weight: 600; color: ${text}; }
+
+#ProgressStrip { background: ${bg}; }
+QLabel[role="progress-text"] { font-size: 13px; color: ${text}; }
+QLabel[role="progress-pct"] { font-family: ${font_mono}; font-size: 12px; color: ${primary_light}; }
+QLabel[role="progress-pct"][state="success"] { color: ${success}; }
+QLabel[role="progress-pct"][state="warning"] { color: ${warning}; }
+
+QTableView#ScanTable { color: ${text}; }
+QTableView#ScanTable::item:hover { background: ${surface_hover}; }
+QTableView#ScanTable::item:selected { background: ${primary_tint}; color: #FFFFFF; }
+QScrollArea#DetailsScroll { background: transparent; }
+
+QFrame[role="verdict"] { border-radius: 8px; border: 1px solid ${border}; background: ${surface_alt}; }
+QFrame[role="verdict"][state="malicious"] { background: #5B1010; border: 1px solid ${critical}; }
+QFrame[role="verdict"][state="suspicious"] { background: ${warning_tint}; border: 1px solid ${warning}; }
+QFrame[role="verdict"][state="clean"] { background: ${success_tint}; border: 1px solid ${success}; }
+QFrame[role="verdict"][state="error"] { background: ${surface_alt}; border: 1px solid ${border_strong}; }
+QLabel[role="verdict-title"] { font-family: ${font_display}; font-size: 18px; font-weight: 700; color: ${text}; }
+QLabel[role="verdict-title"][state="malicious"] { color: ${critical_light}; }
+QLabel[role="verdict-title"][state="suspicious"] { color: ${warning_light}; }
+QLabel[role="verdict-title"][state="clean"] { color: ${success_light}; }
+QLabel[role="verdict-file"] { font-family: ${font_mono}; font-size: 12px; color: ${text_soft}; }
+QLabel[role="verdict-meta"] { font-size: 13px; color: ${text}; }
+QLabel[role="hash"] { font-family: ${font_mono}; font-size: 12px; color: ${text}; }
+
+QFrame[role="yara-card"] { background: ${surface_alt}; border: 1px solid ${border}; border-radius: 8px; }
+QFrame[role="yara-card"]:hover { border-color: ${border_strong}; }
+QFrame[role="yara-card"][state="expanded"] { border: 1px solid ${primary}; }
+QLabel[role="yara-rule"] { font-family: ${font_mono}; font-size: 13px; font-weight: 600; color: ${text}; }
+QLabel[role="yara-sub"] { font-family: ${font_mono}; font-size: 12px; color: ${text_muted}; }
+QLabel[role="yara-meta"] { font-size: 13px; color: ${text_soft}; }
+QLabel[role="hex-preview"] { font-family: ${font_mono}; font-size: 12px; color: ${primary_light}; }
+
+QFrame#QuickScanDir { background: ${bg}; border: 1px solid ${border}; border-radius: 6px; }
+QListWidget#QuickScanList {
+    background: ${bg};
+    border: 1px solid ${border};
+    border-radius: 6px;
+    font-family: ${font_mono};
+    font-size: 12px;
+    outline: none;
+}
+QListWidget#QuickScanList::item { border-bottom: 1px solid ${border}; padding: 0px; }
+QListWidget#QuickScanList::item:selected { background: transparent; }
+QWidget#QuickScanRow[checked="true"] { background: ${primary_tint}; border-left: 3px solid ${primary}; }
+QCheckBox { spacing: 8px; color: ${text}; }
+QCheckBox::indicator { width: 16px; height: 16px; border-radius: 8px; border: 1px solid ${border_strong}; background: ${bg}; }
+QCheckBox::indicator:hover { border-color: ${primary_light}; }
+QCheckBox::indicator:checked { background: ${primary}; border-color: ${primary}; image: url("${icon_check_white}"); }
+
+/* ---------------------------------------------------------------- full-screen polish */
+/* scroll areas inside cards keep the card surface (not the page background) */
+QScrollArea#DetailsScroll, QScrollArea#DetailsScroll > QWidget, QScrollArea#DetailsScroll QWidget#ScrollContent {
+    background: ${surface};
+}
+
+/* ---------------------------------------------------------------- Pass 4: Alerts queue (4A–4H) */
+#LifecycleBar { min-height: 46px; }
+QPushButton#LifecycleTab {
+    background: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: 0px;
+    padding: 0px;
+}
+QPushButton#LifecycleTab:checked { border-bottom: 2px solid ${primary}; }
+QPushButton#LifecycleTab:hover QLabel#LifecycleTabText { color: ${text}; }
+QLabel#LifecycleTabText { font-size: 13px; font-weight: 500; color: ${text_muted}; }
+QLabel#LifecycleTabText[state="on"] { color: ${text}; font-weight: 700; }
+QLabel#LifecycleCount {
+    font-size: 11px; font-weight: 700; border-radius: 10px; padding: 1px 7px; min-height: 18px;
+    color: ${text_muted}; background: ${bg}; border: 1px solid ${border};
+}
+QLabel#LifecycleCount[tone="critical"] { color: ${critical_light}; background: ${critical_tint}; border-color: ${critical}; }
+QLabel#LifecycleCount[tone="primary"] { color: #93C5FD; background: ${primary_bg}; border-color: ${primary}; }
+QLabel#LifecycleCount[tone="success"] { color: ${success_light}; background: ${success_tint}; border-color: ${success}; }
+QTableView#AlertTable { color: ${text}; }
+QTableView#AlertTable::item:selected { background: ${primary_tint}; color: #FFFFFF; }
+
+/* ---------------------------------------------------------------- Pass 4: Investigation (5A–5E) */
+QFrame[role="case-banner"] { border-radius: 8px; border: 1px solid ${border}; background: ${surface}; }
+QFrame[role="case-banner"][severity="CRITICAL"] { background: ${critical_tint}; border: 1px solid ${critical}; border-left: 4px solid ${critical}; }
+QFrame[role="case-banner"][severity="HIGH"] { background: ${warning_tint}; border: 1px solid ${warning}; border-left: 4px solid ${warning}; }
+QFrame[role="case-banner"][severity="MEDIUM"] { background: ${primary_bg}; border: 1px solid ${primary}; border-left: 4px solid ${primary}; }
+QFrame[role="case-banner"][severity="LOW"] { border-left: 4px solid ${border_strong}; }
+QLabel[role="case-title"] { font-size: 18px; font-weight: 600; color: ${text}; }
+QLabel[role="case-title"][severity="CRITICAL"] { color: ${critical_light}; }
+QLabel[role="case-title"][severity="HIGH"] { color: ${warning_light}; }
+QLabel[role="case-meta"] { font-family: ${font_mono}; font-size: 12px; color: ${text_soft}; }
+QFrame[role="inset-card"] { background: ${surface}; border: 1px solid ${border}; border-radius: 8px; }
+QScrollArea#CardScroll, QScrollArea#CardScroll > QWidget, QScrollArea#CardScroll QWidget#ScrollContent {
+    background: ${surface};
+}
+QListWidget#EvidenceList {
+    background: ${surface}; border: 1px solid ${border}; border-radius: 6px; outline: 0;
+}
+QListWidget#EvidenceList::item { border-bottom: 1px solid ${border}; }
+QListWidget#EvidenceList::item:selected { background: ${primary_bg}; border-left: 3px solid ${primary}; }
+QListWidget#EvidenceList::item:hover { background: ${surface_hover}; }
+QLabel[role="evidence-row"] { font-family: ${font_mono}; font-size: 12px; color: ${text}; }
+QLabel[role="evidence-status"] { font-family: ${font_mono}; font-size: 12px; color: ${warning_light}; }
+QLabel[role="yara-chip"] {
+    font-family: ${font_mono}; font-size: 12px; padding: 3px 8px; border-radius: 4px;
+    border: 1px solid ${border_strong}; color: ${text_soft}; background: transparent;
+}
+QLabel[role="yara-chip"][severity="CRITICAL"] { color: ${critical_light}; border-color: ${critical}; background: ${critical_tint}; }
+QLabel[role="yara-chip"][severity="HIGH"] { color: ${warning_light}; border-color: ${warning}; background: ${warning_tint}; }
+QLabel[role="yara-chip"][severity="MEDIUM"] { color: #93C5FD; border-color: ${primary}; background: ${primary_bg}; }
+QFrame[role="note-card"] { background: ${bg}; border: 1px solid ${border}; border-radius: 8px; }
+QFrame[role="note-card"][state="latest"] { border: 1px solid ${primary}; }
+QLabel[role="note-author"] { font-size: 13px; font-weight: 600; color: ${text_muted}; }
+QLabel[role="note-author"][author="analyst"] { color: ${primary_light}; }
+QLabel[role="note-body"] { font-size: 13px; color: ${text}; }
+QLabel[role="note-body-system"] { font-size: 13px; color: ${text_soft}; }
+QLabel[role="sync-status"] { font-size: 11px; font-weight: 600; color: ${success}; padding: 2px 8px; }
+QLabel[role="sync-status"][state="saved"] {
+    color: ${success_light}; background: ${success_tint}; border: 1px solid ${success}; border-radius: 9px;
+}
+#NoteComposer { border-top: 1px solid ${border}; background: ${surface}; }
+QPushButton[variant="link"] {
+    background: transparent; border: none; color: ${primary_light}; font-size: 13px; padding: 2px 0px;
+}
+QPushButton[variant="link"]:hover { color: #93C5FD; text-decoration: underline; }
+QPushButton[variant="link"]:disabled { color: ${text_faint}; }
+QPushButton[variant="recent-case"] {
+    text-align: left; padding: 10px 14px; background: ${bg}; border: 1px solid ${border}; font-size: 13px;
+}
+QPushButton[variant="recent-case"]:hover { border-color: ${primary}; }
+QPushButton[variant="recent-case"][severity="CRITICAL"] { border-left: 3px solid ${critical}; }
+QComboBox#StatusCombo[state="warning"] { border: 1px solid ${warning}; }
+QComboBox#StatusCombo[state="success"] { border: 1px solid ${success}; }
+QPushButton#FilterChip {
+    color: ${primary_light}; background: ${primary_bg}; border: 1px solid ${primary}; border-radius: 6px;
+    padding: 6px 10px; font-size: 12px; font-weight: 600;
+}
+
+/* ---------------------------------------------------------------- Pass 5: Settings (6A–6E) */
+QLabel[role="state-badge"] { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 4px; border: 1px solid ${border}; }
+QLabel[role="state-badge"][state="live"] { color: ${primary_light}; background: ${primary_bg}; border-color: ${primary}; }
+QLabel[role="state-badge"][state="dirty"] { color: ${warning_light}; background: ${warning_tint}; border-color: ${warning}; }
+QLabel[role="state-badge"][state="valid"] { color: ${success_light}; background: ${success_tint}; border-color: ${success}; }
+QLabel[role="state-badge"][state="invalid"] { color: ${critical_light}; background: ${critical_tint}; border-color: ${critical}; }
+QLabel[role="field-label"] { font-size: 13px; color: ${text_soft}; }
+QLabel[role="warning-text"] { color: ${warning}; }
+QLabel[role="warning-note"] { font-size: 12px; color: ${warning_light}; }
+QLabel[role="muted-strong"] { color: ${text_soft}; font-size: 12px; font-weight: 600; }
+QLabel[role="value-sm"] { font-size: 13px; color: ${text}; }
+QLabel[role="tile-value"] { font-size: 18px; font-weight: 700; color: ${text}; }
+QLabel[role="pct"] { font-family: ${font_mono}; font-size: 13px; color: ${primary_light}; }
+QLabel[role="pct"][severity="HIGH"] { color: ${warning}; }
+QLabel[role="pct"][severity="CRITICAL"] { color: ${critical_light}; }
+QSpinBox { font-family: ${font_mono}; font-size: 13px; }
+QSpinBox[state="dirty"] { border: 1px solid ${warning}; background: ${bg}; }
+QPushButton[state="attention"] { border: 2px solid ${primary_light}; }
+QPushButton#StatTile {
+    text-align: left; background: ${bg}; border: 1px solid ${border}; border-radius: 8px; padding: 0px;
+}
+QPushButton#StatTile:hover { border-color: ${primary}; }
+QFrame[role="list-box"] { background: ${bg}; border: 1px solid ${border}; border-radius: 8px; }
+QFrame[role="list-box"][state="dirty"] { border: 1px solid ${warning}; }
+QWidget#PathRow { background: transparent; }
+QWidget#PathRow[divided="true"] { border-top: 1px solid ${border}; }
+QListWidget#AuditList { background: ${bg}; border: 1px solid ${border}; border-radius: 8px; outline: 0; }
+QListWidget#AuditList::item { border-bottom: 1px solid ${border}; }
+QLabel[role="chain-chip"] { font-family: ${font_mono}; font-size: 11px; color: ${text_muted}; padding: 2px 8px;
+    border: 1px solid ${border}; border-radius: 4px; }
+QLabel[role="chain-chip"][state="ok"] { color: ${success}; border-color: ${success_tint}; }
+QLabel[role="chain-chip"][state="broken"] { color: ${critical_light}; border-color: ${critical}; background: ${critical_tint}; }
+QTreeWidget#SignatureTree { background: ${bg}; border: 1px solid ${border}; border-radius: 8px; outline: 0;
+    font-family: ${font_mono}; font-size: 12px; color: ${text_soft}; }
+QTreeWidget#SignatureTree::item { padding: 4px 0px; border-bottom: 1px solid ${border}; }
+QTreeWidget#SignatureTree::item:selected { background: ${primary_bg}; }
+QProgressBar[severity=""]::chunk { background: ${primary}; }
+
+/* ---------------------------------------------------------------- Pass 5: Dashboard (1A–1E) */
+QFrame[role="kpi"] { background: ${surface}; border: 1px solid ${border}; border-radius: 8px; }
+QFrame[role="kpi"]:hover { border-color: ${border_strong}; }
+QFrame[role="kpi"][state="alarm"] { border: 1px solid ${critical}; }
+QLabel[role="kpi-title"] { font-size: 11px; font-weight: 600; color: ${text_muted}; }
+QLabel[role="kpi-title"][tone="critical"] { color: ${critical_light}; }
+QLabel[role="kpi-value"] { font-family: ${font_display}; font-size: 34px; font-weight: 700; color: ${text}; }
+QLabel[role="kpi-value"][tone="critical"] { color: ${critical}; }
+QLabel[role="kpi-sub"] { font-size: 13px; color: ${text_muted}; }
+QLabel[role="kpi-sub-critical"] { font-size: 13px; color: ${critical_light}; }
+QLabel[role="card-heading"] { font-family: ${font_display}; font-size: 18px; font-weight: 600; color: ${text}; }
+QFrame#ChartFrame { background: ${bg}; border: 1px solid ${border}; border-radius: 8px; }
+QFrame#ChartTooltip { background: ${surface}; border: 1px solid ${border_strong}; border-radius: 8px; }
+QLabel[role="tip-title"] { font-size: 12px; font-weight: 600; color: ${text}; }
+QLabel[role="tip-line"] { font-family: ${font_mono}; font-size: 12px; color: ${text_soft}; }
+QPushButton#LegendChip { background: transparent; border: none; font-size: 12px; font-weight: 600; padding: 4px 8px;
+    color: ${text_soft}; }
+QPushButton#LegendChip[state="off"] { color: ${text_faint}; }
+QPushButton#LegendChip:hover { color: ${text}; }
+QFrame#CategoryRow { background: transparent; border-radius: 6px; }
+QFrame#CategoryRow:hover { background: ${surface_hover}; }
+QLabel[role="cat-name"] { font-size: 13px; color: ${text}; }
+QLabel[role="cat-name"][state="zero"] { color: ${text_muted}; }
+QLabel[role="rules-ok"] { font-size: 12px; font-weight: 600; color: ${success}; }
+QLabel[role="rules-bad"] { font-size: 12px; font-weight: 600; color: ${critical_light}; }
+QTableView#FeedTable { color: ${text}; border: none; }
+QTableView#FeedTable::item:selected { background: ${primary_tint}; color: #FFFFFF; }

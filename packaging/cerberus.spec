@@ -1,0 +1,37 @@
+# PyInstaller spec for Cerberus SIEM.
+# Build from the project root:  .venv\Scripts\python.exe -m PyInstaller packaging\cerberus.spec --noconfirm
+# Output: dist\Cerberus\Cerberus.exe  (one-folder build; ship the whole dist\Cerberus folder)
+from pathlib import Path
+
+ROOT = Path(SPECPATH).parent
+
+a = Analysis(
+    [str(ROOT / "packaging" / "launcher.py")],
+    pathex=[str(ROOT)],
+    datas=[
+        # Read-only UI resources, loaded via src.core.paths.RES_ROOT
+        (str(ROOT / "src" / "ui" / "theme.qss"), "src/ui"),
+        (str(ROOT / "src" / "ui" / "assets"), "src/ui/assets"),
+        # Default thresholds / YARA rules / hash lists, copied next to the exe on first run
+        (str(ROOT / "config"), "default_config"),
+    ],
+    hiddenimports=["win32timezone"],
+    excludes=["tkinter","PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets",
+              "PySide6.Qt3DCore", "PySide6.QtQuick", "PySide6.QtQml", "PySide6.QtMultimedia",
+              "PySide6.QtPdf", "PySide6.QtCharts", "PySide6.QtDataVisualization", "PySide6.QtGraphs"],
+    noarchive=False,
+)
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name="Cerberus",
+    icon=str(ROOT / "packaging" / "cerberus.ico"),
+    console=False,
+    upx=False,
+)
+
+coll = COLLECT(exe, a.binaries, a.datas, name="Cerberus", upx=False)

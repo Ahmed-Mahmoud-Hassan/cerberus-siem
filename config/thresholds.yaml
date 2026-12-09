@@ -1,0 +1,41 @@
+# Cerberus SIEM — runtime detection thresholds & engine configuration.
+# Edited live from Settings (FR-21); hot-reloaded by ConfigRulesLoader without restart (US-MOD-03).
+version: 1
+app:
+  seed_demo_data: true
+  engine_version: "2.4"
+  db_row_cap: 500000
+brute_force:
+  failed_logins: 5
+  window_seconds: 60
+  critical_count: 7
+  cooldown_seconds: 300
+  windows_event_ids: [4625, 4771, 4776]
+  linux_patterns: ["Failed password", "authentication failure", "Invalid user"]
+encoded_command:
+  enabled: true
+  min_b64_length: 16
+  critical_keywords: ["IEX", "Invoke-Expression", "DownloadString", "Net.WebClient", "FromBase64String", "VirtualAlloc"]
+temp_drops:
+  enabled: true
+  watch_paths: ["C:\\Users\\*\\Downloads", "C:\\Windows\\Temp", "%TEMP%", "/tmp", "/var/tmp"]
+  risky_extensions: [".exe", ".dll", ".scr", ".ps1", ".bat", ".cmd", ".vbs", ".js", ".hta", ".msi", ".jar", ".xlsm", ".docm"]
+  auto_scan: true
+scanner:
+  max_batch_files: 50
+  max_file_size_mb: 128
+  preview_bytes: 16
+retention:
+  disk_cleanup_percent: 80
+  target_fill_ratio: 0.90
+  manual_purge_batch: 25000
+  check_interval_seconds: 60
+pipeline:
+  queue_max: 100000
+  batch_size: 500
+  flush_interval_ms: 250
+collectors:
+  windows_channels: ["Security", "System", "Application", "Microsoft-Windows-PowerShell/Operational", "Microsoft-Windows-Sysmon/Operational"]
+  linux_files: ["/var/log/auth.log", "/var/log/secure", "/var/log/syslog", "/var/log/messages", "/var/log/ufw.log"]
+  poll_interval_ms: 250
+  reconnect_max_seconds: 5
