@@ -27,3 +27,6 @@ exports/
 .claude/settings.local.json
 Thumbs.db
 Desktop.ini
+
+# Private: App Report lists authors and supervisor; kept local only
+docs/Cerberus SIEM App Report.pdf

@@ -1,12 +1,12 @@
 # Cerberus SIEM — Implementation Plan (5 Incremental Passes)
 
-> **Status:** awaiting approval. No code has been written. Pass 1 starts only after sign-off.
+> **Status:** all 5 passes built and verified (2026-12-09). Changes made after the build — packaging as a Windows exe, the collector resume fix, the retention disk guard and others — are recorded in **§11**, and the sections they affect have been updated. Open items are in **§12**.
 >
 > **Sources reviewed:** `CLAUDE.md`, `docs/UI_SPEC.md`, `docs/Phase2_Architecture_Report.pdf` (42 pp — FR-01…FR-22, US-*, ASR-01…08, module/C&C/sequence design), `docs/screenshots/Logo.png`, and all 33 screen states (Dashboard 1A–1E, Log Explorer 2A–2E, File Scanner 3A–3E, Alerts 4A–4H, Investigation 5A–5E, Settings 6A–6E).
 >
 > **Environment verified:** Python 3.14.0 venv · PySide6 6.12.1 · pyqtgraph 0.14.0 · numpy 2.5 · yara_x 1.25.0 · SQLite 3.50.4 (FTS5 + `trigram` tokenizer available) · psutil 7.2 · watchdog 7.1 · PyYAML 6.0 · fpdf2 2.9 · pywin32 312.
 >
-> **Repository state:** the `src/` tree already exists but every file is 0 bytes; `config/rules/` and `tests/` are empty. The plan fills the existing files and adds the new files marked **(new)**.
+> **Repository state (at planning time):** the `src/` tree existed but every file was 0 bytes; `config/rules/` and `tests/` were empty. The plan filled the existing files and added the files marked **(new)**. The project folder has since been renamed from `cerberus-siem-claude` to `cerberus-siem` and put under Git (§11.1).
 
 ---
 
@@ -85,10 +85,12 @@ Styling is selector-driven so Python never hardcodes colors: widgets get dynamic
 ## 1. Final File Map
 
 ```
-cerberus-siem-claude/
+cerberus-siem/                            (renamed from cerberus-siem-claude, §11.1)
 ├── IMPLEMENTATION_PLAN.md
+├── README.md                             post-build (§11.6)
+├── .gitignore                            post-build (§11.6) — keeps the DB, logs, venv and build output out of Git
 ├── requirements.txt                      (unchanged; tests use stdlib unittest)
-├── siem_logs.db                          (runtime, created on first launch; + -wal/-shm)
+├── siem_logs.db                          (runtime, created on first launch; + -wal/-shm; never committed)
 ├── config/
 │   ├── thresholds.yaml                   P1
 │   ├── rules/
@@ -102,7 +104,7 @@ cerberus-siem-claude/
 ├── src/
 │   ├── main.py                           P1  entrypoint: `python -m src.main`
 │   ├── core/
-│   │   ├── paths.py                      P1 (new) project-root-relative paths
+│   │   ├── paths.py                      P1 (new) ROOT (writable data) + RES_ROOT (bundled UI files), §11.5
 │   │   ├── models.py                     P1  dataclasses + enums
 │   │   ├── database.py                   P1  Database repository (+ methods added each pass)
 │   │   ├── config_loader.py              P1  ConfigRulesLoader
@@ -112,7 +114,7 @@ cerberus-siem-claude/
 │   │   └── report_exporter.py            P3  ReportExporter (PDF/CSV/JSON)
 │   ├── engines/
 │   │   ├── parsers.py                    P2 (new) BaseLogParser, WindowsLogParser, LinuxLogParser
-│   │   ├── collectors.py                 P2  WindowsEventCollector, LinuxSyslogCollector, TempFolderWatcher
+│   │   ├── collectors.py                 P2  WindowsChannelCollector, SyslogFileCollector, TempFolderWatcher
 │   │   ├── pipeline.py                   P2  LogPipelineManager + PipelineConsumer
 │   │   ├── malware_scanner.py            P3  MalwareScannerEngine + ScannerWorker
 │   │   ├── detection_engine.py           P4  DetectionEngine (+ rules)
@@ -151,8 +153,16 @@ cerberus-siem-claude/
 │           ├── alerts_view.py            P4
 │           ├── investigation_view.py     P4
 │           └── settings_view.py          P5
+├── packaging/                            post-build (§11.5)
+│   ├── cerberus.spec                     PyInstaller one-folder build → dist/Cerberus/Cerberus.exe
+│   ├── launcher.py                       exe entry point (calls src.main.main)
+│   ├── make_icon.py                      renders cerberus_logo.svg → cerberus.ico
+│   └── cerberus.ico
+├── build/, dist/                         PyInstaller output (not committed)
 └── tests/
     ├── __init__.py
+    ├── run_parallel.py                   post-build (§11.3) parallel runner, ~25 s
+    ├── load_fixture.py                   P2 synthetic load for the search/dashboard timing checks
     ├── fixtures/                         sample Windows XML events, syslog lines, test files (EICAR string written at test time)
     ├── test_database.py                  P1
     ├── test_config_loader.py             P1
@@ -165,7 +175,7 @@ cerberus-siem-claude/
     └── test_retention.py                 P5
 ```
 
-Tests use stdlib `unittest` (`python -m unittest discover -s tests -v`) so nothing new needs installing. Qt-dependent tests use `QT_QPA_PLATFORM=offscreen`.
+Tests use stdlib `unittest` (`python -m unittest discover -s tests -v`) so nothing new needs installing. Qt-dependent tests use `QT_QPA_PLATFORM=offscreen`. For the < 30 s target use `python -m tests.run_parallel` (§11.3).
 
 ---
 
@@ -594,8 +604,8 @@ PARSERS: dict[str, BaseLogParser]       # registry: adding a format = one class 
 
 | Class | Platform | Mechanism |
 |---|---|---|
-| `WindowsEventCollector` | `sys.platform == 'win32'` | One thread per configured channel. `win32evtlog.EvtQuery(channel, EvtQueryChannelPath, "*[System[EventRecordID > {cursor}]]")` → `EvtNext` batches → `EvtRender(EvtRenderEventXml)`. Cursor persisted to `collector_state` every flush (resume after crash). The first run starts at "now minus 15 min" so it doesn't backfill the whole log. Channels that don't exist (Sysmon not installed) are skipped quietly. `Access denied` on Security → `Degraded` (C8). |
-| `LinuxSyslogCollector` | `sys.platform.startswith('linux')` | Tails each existing file in `linux_files`. Detects rotation by inode/size and reopens. Cursor = `inode:offset`. Missing permission → `Degraded`. |
+| `WindowsChannelCollector` | `sys.platform == 'win32'` | One thread per configured channel. A live `win32evtlog.EvtSubscribe` with a signal event → `EvtNext` batches → `EvtRender(EvtRenderEventXml)`. The last record ID is persisted to `collector_state` every flush (resume after crash). **Resume uses an event-log bookmark** (`EvtCreateBookmark` + `EvtSubscribeStartAfterBookmark`), not an `EventRecordID > N` XPath filter: on modern channels (PowerShell/Operational, Security) that filter delivered the backlog and then never signalled new events (§11.4). The first run (no cursor) starts at "now minus 15 min" so it doesn't backfill the whole log. Channels that don't exist (Sysmon not installed) are skipped quietly. `Access denied` on Security → `Degraded` (C8). |
+| `SyslogFileCollector` | `sys.platform.startswith('linux')` | Tails each existing file in `linux_files`. Detects rotation by inode/size and reopens. Cursor = `inode:offset`. Missing permission → `Degraded`. |
 | `TempFolderWatcher` | both | `watchdog.observers.Observer` over expanded `watch_paths` (glob for `*`, `os.path.expandvars`). `on_created`/`on_moved` → `RawRecord(kind='file')`. Restarts itself on `thresholds_changed`. |
 
 Common `BaseCollector(threading.Thread)`: `start()/pause()/resume()/stop()/reconnect()`, a supervised loop, and on exception sets the state to `Reconnecting` and retries with backoff 0.5 → 1 → 2 → 4 → 5 s, capped at `reconnect_max_seconds` (US-AVA-02). Each recovery writes the audit entry "Windows Event Stream collector reconnected" and updates `collector_status`. If the queue is full, `put(timeout=…)` blocks the producer (backpressure), so logs are never dropped silently (ASR-02); the high-water mark is logged.
@@ -895,7 +905,7 @@ Modal `QDialog` "Log Manual Security Incident" with a bell icon and an × close 
 
 A QThread with a timer every `check_interval_seconds`:
 * If `count_logs() > db_row_cap` → purge the oldest INFO logs (then WARNING if still needed) down to `target_fill_ratio × cap`, reason `auto-cap`.
-* If `psutil.disk_usage(db_dir).percent ≥ disk_cleanup_percent` → purge in batches of `manual_purge_batch` until the disk is below the threshold or nothing is purgeable, reason `auto-disk`.
+* If `psutil.disk_usage(db_dir).percent ≥ disk_cleanup_percent` **and `siem_logs.db` takes up at least 1 % of the volume** → purge in batches of `manual_purge_batch` until the disk is below the threshold or nothing is purgeable, reason `auto-disk`. If the database is smaller than that, purging can't free meaningful space, so the run only logs a warning (§11.2).
 * Never deletes alerts, notes, scan results, audit entries, or logs referenced by `alert_log_links`. Each purge runs `PRAGMA incremental_vacuum`.
 * Each run writes an audit entry and emits `cleanup_done`.
 * `run_manual(n)` is the API behind the button.
@@ -963,7 +973,7 @@ A QThread with a timer every `check_interval_seconds`:
 - [ ] Chart hover shows the crosshair and a tooltip with the per-category breakdown. The legend toggles hide/show series. Clicking a bucket opens Log Explorer filtered to that time slice.
 - [ ] Category row click → Alerts filtered to that category. KPI clicks route as specified. `Inspect File` routes to the scanner and starts the scan.
 - [ ] Dashboard load time stays < 2 s with 500,000 rows (US-SCA-02): `python -m tests.load_fixture 500000` and time `kpis` + `trend_buckets`.
-- [ ] End-to-end regression: the full checklists of Passes 1–4 still pass, and `python -m unittest discover -s tests -v` is green in < 30 s.
+- [ ] End-to-end regression: the full checklists of Passes 1–4 still pass, and the test suite is green in < 30 s (`python -m tests.run_parallel`; the serial `unittest discover` run takes ~38 s, §11.3).
 
 ---
 
@@ -1002,7 +1012,61 @@ A QThread with a timer every `check_interval_seconds`:
 | pyqtgraph redraw cost | Reuse items via `setData`, rate-limited mouse proxy, refresh only while visible. |
 | yara_x `Rules` doesn't expose rule counts/meta lists | Regex over the already-validated source for counts; per-match metadata comes from `Rule.metadata`. |
 | GUI freezes from accidental main-thread I/O | `run_db` everywhere; a debug assertion (`assert QThread.currentThread() is not app.thread()`) inside `Database._conn()` while `CERBERUS_DEBUG=1`. |
+| *(post-build)* Disk already > 80 % full from unrelated data, so retention would wipe the logs for nothing | Disk-pressure purge only runs when the DB is ≥ 1 % of the volume (§11.2). |
+| *(post-build)* A live collector can stop receiving events without raising an error | Bookmark-based resume (§11.4) plus a regression test that restarts a collector and checks that new events still arrive. |
+| *(post-build)* Exe is not code-signed | Windows SmartScreen warns on first launch ("More info → Run anyway"); documented in the README. Removing the warning needs a code-signing certificate. |
+| *(post-build)* EICAR test string in `tests/` | Antivirus may flag the test files after a clone; Defender quarantines the on-disk EICAR file, so that test skips and the in-memory scan test covers it. |
 
 ---
 
-**Next step:** once this plan is approved (including the conflict resolutions in §0.5), I'll start **Pass 1** and stop at the end of it for your review against the Pass 1 checklist.
+## 11. Post-Build Changes (after Pass 5)
+
+### 11.1 Folder rename and Git
+* The project folder was renamed from `cerberus-siem-claude` to `cerberus-siem`. All paths in code are relative, so nothing in the app depended on the name. The old `.venv` was replaced with a new one (`py -3.14 -m venv .venv`).
+* The project is now a Git repository (initial commit `c9b3ae9`).
+
+### 11.2 Retention disk-pressure guard (`src/engines/retention.py`)
+* **Problem:** on a drive already over 80 % full from other data, the disk-pressure rule deleted almost all INFO logs at startup, without freeing any meaningful space.
+* **Change:** the `auto-disk` purge only runs when `siem_logs.db` is at least 1 % of the volume; otherwise it logs *"Disk usage N % ≥ 80 % but siem_logs.db is only X % of the volume — not purging logs"*. The row-cap purge and manual cleanup are unchanged. §8.1 is updated.
+
+### 11.3 Parallel test runner (`tests/run_parallel.py`)
+* The serial suite takes ~38 s, mostly because of the 60k-record burst test (~16 s, dominated by FTS5 trigram inserts at ~200 µs/row on this disk).
+* `python -m tests.run_parallel` runs each test class in its own process, which takes ~25 s and meets the < 30 s target. It runs the same tests as `unittest discover`. The burst test was not shrunk.
+
+### 11.4 Windows collector resume fix (`src/engines/collectors.py`)
+* **Symptom:** after any restart, the PowerShell and Security collectors read their backlog and then never ingested another event. A brute-force burst run after a restart produced no alert. The first-ever run was unaffected because it had no stored cursor.
+* **Cause:** resuming with an `*[System[EventRecordID > N]]` XPath filter on a live `EvtSubscribe`. On modern channels the subscription never signals new events. Classic logs (Application, System) were not affected.
+* **Fix:** resume with an event-log bookmark (`EvtCreateBookmark` + `EvtSubscribeStartAfterBookmark`). If the bookmarked record has been overwritten, Windows starts at the oldest record. The first-run 15-minute lookback is unchanged. §5.2 is updated.
+* **Test:** `test_pipeline.WindowsCollectorTests.test_resumed_collector_still_receives_live_events` restarts a PowerShell/Operational collector from its stored cursor and checks that new events arrive. It fails on the old code and passes on the fix. The full suite passes (146 tests).
+* **Not yet verified:** the Security channel specifically, because that needs a session run as Administrator (§12).
+
+### 11.5 Windows executable (`packaging/`)
+* **Build:** `.venv\Scripts\python.exe -m PyInstaller packaging\cerberus.spec --noconfirm` → `dist\Cerberus\Cerberus.exe` (one-folder build, ~204 MB, windowed, logo icon). PyInstaller is installed in the venv but not added to `requirements.txt`, because the app does not need it at run time.
+* **Paths (`src/core/paths.py`):** `ROOT` holds writable data (database, `config/`, `logs/`, `exports/`). `RES_ROOT` holds the read-only UI files (`theme.qss`, icons, logo). From source both are the project folder. In the exe, `ROOT` is the folder containing `Cerberus.exe` and `RES_ROOT` is the bundle's `_internal` folder.
+* **First run of the exe:** the bundled `default_config/` is copied to `config/` next to the exe only if `config/` does not exist yet, so analyst edits are never overwritten. The exe starts with its own database, which is seeded with demo data.
+* **Shipping:** distribute the whole `dist\Cerberus` folder (zip). Rebuilding wipes `dist\Cerberus`, so back up any `siem_logs.db`, `config/` and `logs/` kept there first.
+* **Options considered, not adopted:** a single-file exe (several seconds slower to start, because it unpacks ~200 MB on every launch), and an always-elevate manifest (UAC prompt on every launch).
+
+### 11.6 Repository files
+* `README.md`: features, built-in detections, download/run instructions, configuration, tests, build steps.
+* `.gitignore`: excludes `siem_logs.db*` (it contains real event logs from the machine), `logs/`, `exports/`, `.venv/`, `build/`, `dist/`, `*.zip`, profiler output and editor files.
+
+### 11.7 UI fixes found during verification
+* Word-wrapped empty-state subtitles were clipped to one line in stretched layouts. They now use `WrapLabel` (`src/ui/widgets/common.py`), which measures text with `fontMetrics().boundingRect`.
+* The page-background QSS rule is scoped to `QStackedWidget#PageStack`. Other stacks are transparent, so panels inside cards no longer paint the darker page colour.
+* Requirement codes such as "(FR-21)" were removed from the Settings screen (see §12 for the other screens).
+
+### 11.8 Manual detection checks
+* **Encoded PowerShell (no admin needed):** run `powershell.exe -NoProfile -EncodedCommand <literal Base64>` in Windows PowerShell 5.1. Script block logging records the command line as event 4104, which raises HIGH, or CRITICAL if the decoded text contains a critical keyword such as `IEX`. The Base64 must be written out literally; `-EncodedCommand $var` is logged as `$var`. Verified.
+* **Brute force (admin needed to read the Security log):** `1..7 | % { net use \\localhost\IPC$ /user:<unused-name> WrongPassword123; net use \\localhost\IPC$ /delete }` → 4625 events → HIGH at 5 attempts, CRITICAL at 7. Detected on the first admin run (ALT-1047); recheck after the §11.4 fix is pending.
+* **File scanner:** harmless text samples in `D:\Cerberus V2\scan-samples\` (outside the repo) match `Shadow_Copy_Deletion` (CRITICAL) and `Ransom_Note_Indicators` (HIGH); `clean_sample.txt` scans clean.
+
+---
+
+## 12. Open Items
+
+- [ ] **Commit the collector fix** (§11.4: `src/engines/collectors.py`, `tests/test_pipeline.py`) together with this plan update.
+- [ ] **Verify the Security channel after the fix:** run the exe as Administrator, restart it once so it resumes from a stored cursor, run the brute-force burst with a new username, and expect HIGH → CRITICAL.
+- [ ] **Requirement codes on other screens:** alert summaries still end in "(FR-06)", and Investigation shows "Rule: … (FR-05)". Decide whether to remove them as was done for Settings.
+- [ ] **GitHub publication:** decide whether `docs/`, `CLAUDE.md` and this plan stay public, and choose a license. Then push and publish `Cerberus-v1.0.0-win64.zip` as a GitHub Release (rebuild the exe from the committed code first).
+- [ ] Optional: add a real dashboard screenshot to the README, taken without personal paths showing.

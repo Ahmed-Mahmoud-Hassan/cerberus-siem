@@ -1,0 +1,313 @@
+# Cerberus SIEM — Upgrade Progress Plan
+
+> **Status:** Phase 1 proposal awaiting approval. No implementation code has been written.
+>
+> **Sources:** requirement wording from `docs/Cerberus SIEM App Report.pdf` (FR-01…FR-31, used for all FR numbers here). Design merged from `FEATURE_EXPANSION_PLAN.md` and the upgrade implementation prompt; §1 records which side won on each point and why. `FEATURE_EXPANSION_PLAN.md` is kept for reference but this file supersedes it.
+>
+> **Legend:** `[ ]` not started · `[-]` in progress · `[x]` done. Each phase ends with test results and verification notes written into its *Results* block before the next phase starts.
+
+---
+
+## 0. Baseline and Blockers
+
+* Baseline: schema v1, 3 detection rules (brute force, encoded PowerShell, temp-folder executables), 146 passing tests, PyInstaller exe build.
+* [ ] **Blocker:** commit the outstanding working-copy changes (collector bookmark fix, its regression test, `IMPLEMENTATION_PLAN.md` update, `FEATURE_EXPANSION_PLAN.md`, this file) so the upgrade starts from a clean commit.
+* [ ] **Blocker (verification only):** confirm the Security-log collector fix as Administrator (restart once, brute-force burst with a new username → HIGH → CRITICAL). Phase 1's Security-log rules depend on it.
+
+### Name corrections used throughout (the prompt's names → this codebase)
+
+| Prompt | Actual |
+|---|---|
+| `DatabaseManager` | `Database` — `src/core/database.py` |
+| `ThreatDetectionEngine` | `DetectionEngine` — `src/engines/detection_engine.py` |
+| `src/core/config_manager.py` | `ConfigRulesLoader` — `src/core/config_loader.py` |
+| `src/core/pipeline.py`, `LogPipeline` | `LogPipelineManager` — `src/engines/pipeline.py` |
+| `incidents` table | none: an alert *is* the incident (ALT-#### while Open, INC-#### once In Progress) |
+| "idempotent `ALTER TABLE`" | numbered migrations via `PRAGMA user_version` (SQLite has no `ADD COLUMN IF NOT EXISTS`) |
+
+---
+
+## 1. Design Decisions (plan vs prompt)
+
+| # | Topic | Plan | Prompt | **Decision** | Why |
+|---|---|---|---|---|---|
+| 1 | Rule language | Own YAML format; Sigma converted into it | Sigma only | **Sigma, plus a `cerberus:` extension block** | One standard format analysts already know; community rules work. Sigma tooling tolerates extra keys, so dedup, summary, guidance and telemetry needs live in `cerberus:`. Threshold/sequence logic stays in Python rules. |
+| 2 | Field matching | Raw event fields | "Strictly the normalized JSON" | **Raw event fields first, then normalized keys**, with a Sigma field-name map | Public Sigma rules use `CommandLine`, `Image`, `ParentImage`, `ServiceName`, `TargetObject`. The normalized dict alone would match none of them. |
+| 3 | MITRE storage | `alert_mitre` table, several tags | 3 columns on `alerts` | **`alert_mitre` table with an `is_primary` flag** (name comes from the catalogue) | Techniques can belong to 2 tactics (T1078, T1053) and one alert can be 2 techniques (encoded PowerShell = T1059.001 + T1027). Columns would force a wrong single answer. The UI shows the primary tag. |
+| 4 | MITRE names | Curated catalogue | `mitre_name` column | **Curated catalogue, bundled with the app** | Names come from one place; no duplicated text per alert. |
+| 5 | Severity score | Base + modifiers | Fixed per rule; Sigma levels 10/30/55/80/95 | **Merge:** prompt's level mapping as base, plan's modifiers on top, column `severity_score` | Prompt's mapping is the standard one; modifiers make the score meaningful (privileged target, public source IP, attack chain). |
+| 6 | `scan_result_json` on alerts | — | New column | **Rejected:** reuse the existing `alerts.scan_id` link | The scan result is already stored once in `scan_results`; a copy can drift. |
+| 7 | Normalized JSON (FR-06) | Considered done | `normalized_json` column on every log | **New real columns `ingest_source`, `dst_ip`, `pid`, `command_line`; normalized dict built on demand** (`to_normalized_dict()`) | Same output, no second JSON copy (~200 MB at the 500k-row cap on a nearly full drive). Real columns are needed anyway for the Log Explorer column picker. |
+| 8 | ATT&CK coverage | ~30 rules | 6 technique families | **Prompt's 6 families in Phase 1, built properly for the available telemetry**; plan's other rules as a later phase | Keeps Phase 1 reviewable. |
+| 9 | Blind detections | Coverage page | Not covered | **Keep (plan)**: rules declare needed telemetry; Phase 1 shows counts in Settings, full page in Phase 4 | On a default machine 2 of the 6 families have no data; without this they silently never fire. |
+| 10 | FR-17 trigger | Execution from user-writable paths | Any rule firing with a file path | **Both triggers**, with the prompt's 60 s dedup plus per-file-version caching and a scans/minute cap | Rule-gated scans alone miss unknown malware running from Temp; the cap prevents scan storms. Requires putting the image path into `file_path` for process events (today it is empty). |
+| 11 | Import → pipeline | Separate engine instance | Into the live pipeline | **Separate engine instance** | Old events mixed into live sliding windows create false brute-force windows and trigger cooldowns that suppress real alerts. |
+| 12 | `.evtx` reader | pywin32 `EvtQuery` on file | `python-evtx` or `wevtutil` | **pywin32** | Already a dependency and reads `.evtx` natively. |
+| 13 | Remote listener | Deferred | stdlib HTTPS + token | **Prompt**, plus a minimal reference agent and user-supplied or helper-generated certificates | Listener alone can't be tested end to end; nothing would send events. |
+| 14 | Grouping | `merged_into` column | `incident_alerts` junction to `incidents` | **Junction, fixed:** `incident_id` references the case alert, `alert_id` is `UNIQUE` | Keeps the prompt's linked-at history and "attach to existing case"; UNIQUE stops an alert being in two cases. |
+| 15 | AI triage | Deterministic guidance; maybe bundled model | Optional local Ollama + fallback | **Prompt's Ollama + plan's per-rule guidance as the fallback**, endpoint limited to localhost by default | No model in the exe; still offline; a non-local endpoint would send alert data off the machine, so it needs an explicit opt-in. |
+| 16 | Column persistence | DB table | `config/` | **DB (`app_settings`)** | CLAUDE.md: views read/write through `database.py`. |
+| 17 | Built-in rules & catalogue location | `config/` | `config/sigma_rules/` | **Built-in rules and the catalogue are bundled resources; only custom rules live in `config/sigma_rules/`** | The exe copies `config/` only on first run, so built-in rule fixes would never reach existing installs. |
+| 18 | Requirement codes in UI | Remove | — | **Remove from all screens** (stop generating; strip at display for old rows) | The two reports number requirements differently; codes stay in code comments only. |
+| 19 | Safety extras | Backup before migrating, benign replay, rate limits | — | **Keep** | Cheap protection for a real database and against alert floods. |
+
+---
+
+## 2. Phase 1 — FR-06 Normalization, FR-08 ATT&CK Detection, FR-12 MITRE Tagging (proposed exact changes)
+
+### 2.1 Database migration v2 (`src/core/database.py`)
+
+Appended to `MIGRATIONS` and run in one `BEGIN IMMEDIATE` transaction like v1. Before running it on an existing v1 database, `migrate()` copies the file to `siem_logs.db.v1.bak` with the SQLite backup API (on the bootstrap worker thread).
+
+```sql
+-- FR-06: normalized fields as real columns
+ALTER TABLE logs ADD COLUMN ingest_source TEXT NOT NULL DEFAULT 'local_os'
+  CHECK (ingest_source IN ('local_os','offline_import','remote_agent'));
+ALTER TABLE logs ADD COLUMN dst_ip       TEXT;
+ALTER TABLE logs ADD COLUMN pid          INTEGER;
+ALTER TABLE logs ADD COLUMN command_line TEXT;
+
+-- FR-12 / scoring
+ALTER TABLE alerts ADD COLUMN severity_score INTEGER;
+
+CREATE TABLE alert_mitre (
+  alert_id     INTEGER NOT NULL REFERENCES alerts(id) ON DELETE CASCADE,
+  tactic       TEXT    NOT NULL,              -- 'credential-access', 'persistence', …
+  technique_id TEXT    NOT NULL,              -- 'T1110.001'
+  is_primary   INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (alert_id, tactic, technique_id)
+);
+CREATE INDEX ix_alert_mitre_tech   ON alert_mitre(technique_id);
+CREATE INDEX ix_alert_mitre_tactic ON alert_mitre(tactic);
+
+-- T1078 rule: first-seen sources for privileged logons
+CREATE TABLE logon_baseline (
+  host TEXT NOT NULL, username TEXT NOT NULL, source_ip TEXT NOT NULL, logon_type TEXT NOT NULL,
+  first_seen REAL NOT NULL, last_seen REAL NOT NULL, count INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (host, username, source_ip, logon_type)
+);
+
+CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+```
+
+**Foreign keys:** already enforced. `Database._open()` runs `PRAGMA foreign_keys = ON` on every per-thread connection (`src/core/database.py:262`), so `ON DELETE CASCADE` on `alert_mitre` (and later `incident_alerts`) fires. The backup connection used for `.v1.bak` only reads, so it doesn't need it. A test locks this in (§2.11).
+
+**Backfill in the same transaction:** `alert_mitre` from `rule_id` (`BRUTE_FORCE_01` → T1110.001 credential-access primary; `ENCODED_PS_01` → T1059.001 execution primary + T1027 defense-evasion; `TEMP_EXEC_01` → T1105 command-and-control primary + T1204.002 execution; `YARA_*` / `HASH_MATCH_01` → T1204.002 execution primary; `MANUAL` → none). `severity_score` from severity (CRITICAL 95, HIGH 80, MEDIUM 55, LOW 30). `ALTER TABLE … ADD COLUMN` with a constant default does not rewrite the table, so this is fast on a large DB.
+
+**Repository changes:** `_LOG_COLUMNS` gains the 4 columns; `insert_alert` writes `severity_score` and MITRE rows in the same transaction; new `set_alert_mitre`, `get_alert_mitre`, `alerts_by_technique(since)`, `baseline_seen / baseline_touch`, `get_setting / set_setting`.
+
+### 2.2 Models (`src/core/models.py`)
+
+* `LogEvent`: `ingest_source: str = "local_os"`, `dst_ip`, `pid: int | None`, `command_line`; `to_normalized_dict()` / `to_normalized_json()` producing exactly the prompt's schema:
+  `timestamp` (ISO-8601 UTC), `ingest_source`, `source` (`windows_event` / `linux_syslog` / `file_monitor`), `event_id`, `severity`, `src_ip`, `dst_ip`, `pid`, `user`, `file_path`, `command_line`, `raw`. `"Local"` source IPs become `null`.
+* `MitreTag(tactic, technique_id, primary)`; `SecurityAlert` gains `severity_score: int | None` and `mitre: list[MitreTag]`.
+* New alert categories: `Credential Access`, `Persistence`, `Execution`, `Initial Access`, `Command and Control`; the Dashboard's existing 4 bars are unchanged and new categories count under a 5th bar **"Other ATT&CK Detections"**.
+
+### 2.3 Parsers (`src/engines/parsers.py`), FR-06
+
+| Event | `pid` | `command_line` | `file_path` (new for process events) | `dst_ip` |
+|---|---|---|---|---|
+| 4688 | `NewProcessId` (hex → int) | `CommandLine` | `NewProcessName` | — |
+| Sysmon 1 | `ProcessId` | `CommandLine` | `Image` | — |
+| Sysmon 3 | `ProcessId` | — | `Image` | `DestinationIp` |
+| 4625 / 4624 / 4648 | `ProcessId` (hex) | — | `ProcessName` | — |
+| 4104 | — (`ScriptBlockText` stays in raw) | — | `Path` if present | — |
+| 7045 | — | `ImagePath` | path part of `ImagePath` | — |
+| Linux syslog | `prog[pid]` | `COMMAND=` (sudo), cron `CMD (…)` | — | UFW `DST=` |
+| File watcher | — | — | unchanged | — |
+
+* All extraction through small helpers (`_int_or_none`, `_hex_or_int`, `_path_from_cmd`) that return `None` on bad input; a malformed field never raises.
+* **Side effect to confirm:** process events gain a `file_path`, so Log Explorer's **Scan Referenced File** becomes available for them. That is the FR-17 groundwork and looks like intended behaviour.
+* New handlers: 4672 (special privileges, used by T1078), 4698 (scheduled task created; task XML kept in raw).
+
+### 2.4 MITRE catalogue (bundled: `src/core/data/mitre_techniques.yaml` + `src/core/mitre.py`)
+
+Phase 1 entries only: T1110, T1110.001, T1110.003, T1059, T1059.001, T1059.003, T1027, T1053, T1053.003, T1053.005, T1547, T1547.001, T1078, T1078.003, T1105, T1204.002, with tactic(s), name, one-line description and mitigation hint. The ATT&CK version is recorded in the file header and checked at implementation time. Loader validates the file and offers `technique(id)`, `name(id)`, `tactics(id)`.
+
+### 2.5 Sigma rule engine (`src/engines/sigma_rules.py`), internal in Phase 1
+
+Phase 1 needs a Sigma evaluator for the built-in rules; Phase 2 adds analyst import, the Settings UI and correlation rules.
+
+* **Supported:** `title`, `id`, `status`, `description`, `level`, `tags` (`attack.tXXXX`, `attack.<tactic>`), `logsource` (`product`/`service`/`category`), `detection` with selections (maps and lists of maps), modifiers `contains`, `startswith`, `endswith`, `all`, `re`, exact match, `null`; conditions `and`, `or`, `not`, parentheses, `1 of selection*`, `all of selection*`, `all of them`.
+* **`cerberus:` extension:** `category`, `requires` (telemetry flags, §2.8), `dedup: {key, cooldown_seconds}`, `summary` template, `guidance: {what, steps}`.
+* **The `cerberus:` block is optional.** Community and custom rules without it load with these defaults:
+
+  | Setting | Default when omitted |
+  |---|---|
+  | `category` | From the first `attack.<tactic>` tag (`attack.persistence` → `Persistence`); no tactic tag → `Custom Detection` |
+  | `requires` | From `logsource`: `service: security` → `security_log`; `service: sysmon` → `sysmon`; `category: process_creation` → `cmdline_auditing` or `sysmon`; `ps_script` → none |
+  | `dedup` | key = rule `id` + host (+ user when present); `cooldown_seconds: 300` |
+  | `summary` | `"<title> on {host}"` (+ `" by {user}"` when present) |
+  | `guidance` | `what` = rule `description`; `steps` = the rule's `falsepositives` shown as "Check whether this is expected: …" |
+  | MITRE tags | From `tags`; a rule with no `attack.t…` tag loads, untagged, and is listed as such |
+
+  Each default is applied at load time and shown in the rule inspector, so the analyst can see what was inferred.
+* **Field resolution:** raw event field → Sigma alias map (`Image`↔`NewProcessName`, `ParentImage`↔`ParentProcessName`, `User`↔`SubjectUserName`, `TargetFilename`↔file path, …) → normalized key.
+* **Logsource → collector channel map**, e.g. `category: process_creation` → Security 4688 + Sysmon 1; `category: ps_script` → PowerShell/Operational 4104; `product: linux, service: cron` → syslog program `crontab`/`CRON`.
+* Invalid rules are rejected with a message naming the file and problem; they never replace the active set and never stop ingestion. Built-in rules are tested so they always load.
+
+### 2.6 Detection engine (`src/engines/detection_engine.py`), FR-08
+
+* `DetectionRule` gains `mitre: list[MitreTag]` and `base_score`; the 3 existing rules get their tags (as in the backfill).
+* **Dispatch index** by `(os_source, channel, event_id)` so each event is checked only by rules that can match it.
+* `SigmaRule(DetectionRule)` wraps one compiled Sigma rule and reuses the existing alert, dedup and cooldown machinery.
+* A rule that raises 100 times in 10 minutes is disabled and logged; ingestion continues (existing per-rule `try/except` stays).
+
+### 2.7 Phase 1 detections (the prompt's 6 families)
+
+| Family | Rule | Type | Data | Needs |
+|---|---|---|---|---|
+| **T1110** Brute Force | Brute force *(existing)* | Python | 4625 / sshd | `security_log` (Windows) |
+| | Password spraying: ≥ 5 distinct usernames failing from one IP in 10 min | Python | 4625 / sshd | `security_log` (Windows) |
+| **T1059** Command & Scripting | Encoded PowerShell *(existing, + T1027 tag)* | Python | 4104, 4688 | — (4104 auto-logged) |
+| | PowerShell download cradle (`IEX` + `DownloadString` / `Net.WebClient` / `Invoke-WebRequest`) | Sigma | 4104 | — |
+| | Office app spawning a shell or script host | Sigma | 4688 / Sysmon 1 | `cmdline_auditing` or `sysmon` |
+| **T1053** Scheduled Task/Job | Scheduled task created (4698), HIGH when the action is a script host or user-writable path | Sigma | Security 4698 | `security_log` + "Other Object Access" auditing |
+| | `schtasks /create` on the command line | Sigma | 4688 / Sysmon 1 | `cmdline_auditing` or `sysmon` |
+| | Linux crontab replaced/edited (`crontab[pid]: (user) REPLACE (user)`) | Sigma | syslog | Linux |
+| **T1547** Autostart | Run/RunOnce key written via `reg add` / `Set-ItemProperty` | Sigma | 4688, 4104 | — for the PowerShell variant |
+| | File created in a Startup folder (`…\Start Menu\Programs\Startup\`) | Sigma (`file_event`) | file watcher, **new watch paths** | — |
+| **T1078** Valid Accounts | Logon success from an IP right after its brute-force or spraying alert (10 min) | Python (sequence) | 4625 → 4624 / sshd | `security_log` (Windows) |
+| | Privileged account (4672) logging on remotely (type 3/10) from a source not in the baseline; 24 h learning period per host | Python (baseline) | 4624 + 4672 | `security_log` |
+| **T1105** Ingress Tool Transfer | Executable dropped in Temp/Downloads *(existing, + tags)* | Python | file watcher | — |
+| | Download via `Invoke-WebRequest`/`iwr`/`curl.exe`/`wget`/`certutil -urlcache`/`bitsadmin /transfer` to a file | Sigma | 4104, 4688 | — for 4104 |
+
+**Not in Phase 1 (explicitly):** Linux `base64 -d | sh` (shell commands are not in syslog; needs auditd), and Sysmon-only registry detection (Sysmon 13), which comes with the Sysmon parser work in a later phase.
+
+The Startup-folder rule uses a separate `persistence.watch_paths` list in `thresholds.yaml`, so Startup files don't also trigger the temp-folder executable rule.
+
+### 2.8 Telemetry flags (Phase 1: computed and counted; page in Phase 4)
+
+`security_log` (Security collector Active), `sysmon` (channel present), `cmdline_auditing` (registry value `ProcessCreationIncludeCmdLine_Enabled = 1`, readable without admin), `scriptblock_logging` (policy key; otherwise *Partial*). Settings → Rules card shows "Detections: N active · M blind (needs Security log / command-line auditing / Sysmon)".
+
+### 2.9 Scoring (`src/engines/scoring.py`)
+
+`severity_score` = base (rule level: critical 95, high 80, medium 55, low 30, informational 10) + modifiers (privileged target +10, public source IP +10, host already has alerts in 2+ other tactics within 1 h +15, critical keyword +10), capped at 100. Severity band: ≥ 90 CRITICAL, ≥ 70 HIGH, ≥ 45 MEDIUM, else LOW, and never lower than the rule's own severity (brute-force escalation keeps working). The breakdown goes into `evidence_json`. Weights live in `thresholds.yaml → scoring:`.
+
+**Score and severity never drift apart.** Invariant: `band(severity_score) == severity` for every alert.
+* All severity changes go through one function, `scoring.apply_escalation(alert, new_severity, reason)`. It raises the score to at least the new band's floor (CRITICAL ≥ 90, HIGH ≥ 70, MEDIUM ≥ 45), appends a breakdown line (e.g. `"escalation: 7 failed logins reached the critical threshold → 90"`), and returns the new score, severity and breakdown together.
+* `Database` writes `severity`, `severity_score` and `evidence_json` in **one UPDATE in one transaction**; there is no method that updates severity alone.
+* Existing callers move to it: brute-force escalation (`DetectionCoordinator` → `escalate_alert`), and in Phase 2 the MALICIOUS-verdict escalation and rescoring when a grouped case changes.
+* Escalation only goes up; the score never decreases. Manual severity changes by an analyst (if added later) use the same function with `reason = "analyst"`.
+
+### 2.10 Alert creation and UI (minimal in Phase 1)
+
+* `AlertIncidentController`: every alert gets MITRE tags and a score before it is persisted and before `alert_triggered` is emitted (rules, YARA/hash scans, escalations; manual incidents get none in Phase 1).
+* Investigation: **MITRE ATT&CK** panel (technique ID + name, tactic chips, description from the catalogue) and the score breakdown.
+* Alerts table: primary technique ID shown in the category cell's tooltip (filters come in Phase 4).
+* Requirement codes stop being generated in alert summaries and are stripped at display for existing rows.
+* `packaging/cerberus.spec`: bundle `src/core/data/` and the built-in Sigma rules.
+
+### 2.11 Phase 1 checklist
+
+**Database**
+- [ ] Migration v2 on an empty DB and on a copy of `dist\Cerberus\siem_logs.db`; `integrity_check` ok; backup file created; all pre-existing alerts have the backfilled tags and scores.
+- [ ] Re-running startup on a v2 DB does nothing (idempotent via `user_version`).
+- [ ] Foreign keys: a test opens connections on two threads, checks `PRAGMA foreign_keys` = 1 on each, deletes an alert and confirms its `alert_mitre` rows are gone.
+
+**Backend**
+- [ ] `to_normalized_dict()` matches the schema for Windows, Linux and file events; missing fields are `null`; malformed field values don't raise.
+- [ ] Sigma evaluator: every modifier and condition form has a unit test; invalid rules (bad YAML, unknown modifier, bad regex, unknown technique) are rejected with a clear message.
+- [ ] Every Phase 1 rule has a positive and a benign fixture in `tests/fixtures/attacks/<rule_id>/`; `test_mitre_rules.py` asserts alert/no alert, tags and severity band.
+- [ ] Scoring unit tests for each modifier and the band mapping.
+- [ ] Score/severity sync: after a brute-force burst escalates HIGH → CRITICAL, `band(severity_score) == severity` and the breakdown has the escalation line; a test asserts the invariant across all alerts after the full detection suite runs.
+- [ ] A Sigma rule **without** a `cerberus:` block loads, gets the inferred category, telemetry needs, dedup and summary from the table in §2.5, and fires on its fixture.
+
+**UI**
+- [ ] Investigation shows MITRE panel and score breakdown for new and backfilled alerts.
+- [ ] No requirement codes visible on any screen.
+- [ ] Settings shows the active/blind detection count, and it matches this machine (no Sysmon, command-line auditing off).
+
+**Regression & performance**
+- [ ] Full suite green; 60k-event burst test within ± 10 % of today.
+- [ ] **Benign replay:** the ~22k live events in `dist\Cerberus\siem_logs.db` run through the new rules produce only a handful of alerts, each reviewed and either justified or fixed with an exclusion.
+- [ ] App and exe start cleanly; no SQL or file I/O on the GUI thread (`CERBERUS_DEBUG=1` run).
+
+**Manual verification**
+- [ ] Non-admin: a harmless download-cradle string in PowerShell (`IEX` on a local string, no network) → T1059.001 alert; `Invoke-WebRequest` to a local file URL → T1105; a `.lnk` copied into the user Startup folder → T1547.001 (then deleted).
+- [ ] Admin: spraying 5 fake usernames via `net use` to localhost → T1110.003; `schtasks /create` of a harmless task → T1053.005 if auditing allows, otherwise the rule shows as blind; the task is deleted afterwards.
+
+**Results:** *(filled in when Phase 1 is done: tests, timings, files changed, notes)*
+
+---
+
+## 3. Phase 2 — FR-31 Sigma Rule Management, FR-17 Scan on Suspicious Execution
+
+**FR-31**
+- [ ] Settings → **Detection Rules** card: import `.yml` (file or folder) into `config/sigma_rules/custom/`, loaded/invalid/unsupported counts, per-rule enable/disable, hot reload with no ingestion gap; every action written to the audit log.
+- [ ] `RuleInspectorDialog`: search, state (Active / Blind / Disabled / Invalid / Unsupported), error with file and line, MITRE tags.
+- [ ] `detection_rules` table (migration v3) storing state, so the inspector never reparses files on the GUI thread.
+- [ ] Sigma correlation rules: `event_count` and `value_count` with `timespan` and `group-by` (lets spraying-style rules be written in Sigma). Other correlation types → *Unsupported* with the reason.
+- [ ] Converted public Sigma sample set: each loads or is rejected with a precise reason; nothing loads half-translated.
+
+**FR-17**
+- [ ] Triggers: (a) any rule alert whose event has an existing `file_path`; (b) process creation of an image in a user-writable path (Temp, Downloads, AppData, Public, removable drives), configurable.
+- [ ] Dedup: same path within 60 s, and cache by path + size + mtime / SHA-256 so unchanged binaries aren't rescanned; cap 30 scans/minute, excess counted and reported.
+- [ ] Scans run on the existing isolated `ScannerWorker` (raw bytes, never executed); result linked through `alerts.scan_id`; MALICIOUS → originating alert escalated through `scoring.apply_escalation` (§2.9), so score and severity stay in sync; `alert_updated` refreshes Alerts and File Scanner.
+- [ ] Tests: duplicate triggers, missing file, locked file, rate limit, escalation.
+
+**Results:** *(to fill)*
+
+---
+
+## 4. Phase 3 — FR-04 Offline Import, FR-03 Remote Listener
+
+**FR-04**
+- [ ] `src/engines/offline_importer.py`: `.evtx` (pywin32 `EvtQuery(path, EvtQueryFilePath)` → `WindowsLogParser`), `.log` (→ `LinuxLogParser`), `.csv` (`csv.DictReader` + mapping step), `.json` (array or JSONL, normalized or Windows-style fields).
+- [ ] Background `QThread` worker: progress (`processed`, `failed`, `percent`), cancel, streaming reads, per-file size limit.
+- [ ] Rows stored with `ingest_source='offline_import'`; detections (checkbox, default on) run in a **separate engine instance**; resulting alerts marked *Historical*, original timestamps kept, no live toasts or Critical pulse.
+- [ ] Log Explorer: **Import Offline Logs** button, progress bar, summary dialog (imported, skipped/malformed, alerts); **Source** filter Live / Imported / All. Re-importing the same file (SHA-256) asks first. `import_jobs` table (migration v3/v4).
+
+**FR-03**
+- [ ] `src/engines/remote_listener.py`: stdlib `http.server` + `ssl` on a daemon thread; `POST /api/v1/logs` (one event or an array); Bearer token; max payload size; HTTP 400 on malformed JSON or schema violations; valid events → `ingest_source='remote_agent'` → pipeline queue.
+- [ ] Default **off**, bound to `127.0.0.1:8443`; binding to another interface needs an explicit confirmation.
+- [ ] Certificates: user-supplied cert/key paths; optional self-signed helper if the `cryptography` package is installed (optional dependency, otherwise instructions).
+- [ ] `tools/cerberus_agent.py`: minimal reference agent that reads a local log source and POSTs normalized batches (needed to verify end to end).
+  * **Standalone and outside the exe:** no imports from `src/`, standard library only (pywin32 optional for reading Windows logs), its own short README. `packaging/cerberus.spec` must not bundle `tools/`; the build checklist confirms `dist\Cerberus\_internal` contains no agent files.
+  * Deployable to a remote machine as one file plus Python, or built separately later.
+- [ ] Settings: start/stop, bind address, port, token (masked, regenerate), cert/key paths, status indicator, received/rejected counters.
+- [ ] Remote events must map to `os_source` Windows or Linux (schema constraint); others rejected with 400.
+
+**Results:** *(to fill)*
+
+---
+
+## 5. Phase 4 — FR-21 Filters & Columns, FR-27 Grouping, FR-18 AI Triage, Coverage Page
+
+**FR-21**
+- [ ] `Database.search_alerts` parameterized filters for tactic and technique (through `alert_mitre`).
+- [ ] Alerts: Tactic and Technique dropdowns next to the existing filters, a clear-filters button, MITRE fields in CSV/PDF exports.
+- [ ] Log Explorer: **Columns** button with checkboxes (Timestamp, Ingest Source, Source, Event ID, Severity, Src IP, Dst IP, PID, User, File Path, Message), `setColumnHidden`, saved in `app_settings`, restored on start.
+
+**FR-27**
+- [ ] Migration: `incident_alerts(incident_id REFERENCES alerts(id), alert_id UNIQUE REFERENCES alerts(id), linked_at, linked_by)`; no backfill needed (no existing multi-alert links).
+- [ ] Alerts: `ExtendedSelection`; **Group Selected into Incident** → new case (default: highest score) or attach to an existing open case.
+- [ ] Investigation: table of linked alerts (MITRE, time, severity, scan verdict), add/unlink, combined timeline; status changes apply to the whole case; linked alerts included in the case PDF; all actions audited.
+
+**FR-18**
+- [ ] `src/engines/slm_triage.py`: worker thread; **AI Triage Summary** button with loading state; sends the case's normalized events, MITRE tags and scan verdicts to a configurable Ollama endpoint (default `http://127.0.0.1:11434/api/generate`, model name configurable, timeout).
+- [ ] Output sections: Summary, Likely Impact, Recommended Remediation, Source label (`Local SLM` / `Rule-Based Fallback`).
+- [ ] Fallback: per-rule `guidance` + catalogue mitigation text when the endpoint is unreachable, times out or returns bad output. Works with no network at all.
+- [ ] Non-localhost endpoints need an explicit opt-in warning that alert data will leave the machine.
+
+**Coverage (decision 9)**
+- [ ] New sidebar page **Threat Coverage**: telemetry flags with how to enable each; ATT&CK grid (tactics × techniques) with alert counts and blind tiles dimmed; click → filtered Alerts.
+
+**Results:** *(to fill)*
+
+---
+
+## 6. Later (not scheduled)
+
+The remaining detections from `FEATURE_EXPANSION_PLAN.md` §4–5 that aren't in Phase 1 (log clearing, audit-policy change, suspicious services, PsExec, account/group changes, admin shares, LOLBins, recovery inhibition, credential dumping, discovery bursts, Defender tampering, ransomware-like file activity), plus Sysmon 3/10/13 and Defender-log parsers. Each would follow the Phase 1 rule pattern (Sigma + fixtures + benign replay).
+
+---
+
+## 7. Optional Dependencies
+
+| Package | Phase | Why | Required? |
+|---|---|---|---|
+| `cryptography` | 3 | Self-signed certificate helper for the listener | No (user can supply cert/key) |
+| Ollama (separate install) | 4 | Local language model runtime | No (rule-based fallback) |
+
+No new required dependencies in Phases 1–4.
