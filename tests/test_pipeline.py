@@ -22,7 +22,7 @@ from src.core.database import Database
 from src.core.event_bus import bus
 from src.core.models import LogEvent, LogQuery
 from src.engines.collectors import (
-    ACTIVE, RECONNECTING, BaseCollector, SyslogFileCollector, WindowsChannelCollector, expand_watch_paths,
+    ACTIVE, DEGRADED, RECONNECTING, UNAVAILABLE, BaseCollector, SyslogFileCollector, WindowsChannelCollector, expand_watch_paths,
 )
 from src.engines.parsers import RawRecord
 from src.engines.pipeline import LogPipelineManager, close_parser_logs
@@ -392,6 +392,43 @@ class WindowsCollectorTests(PipelineTestCase):
         cursor = self.db.get_collector_cursor("windows", "Application")
         self.assertIsNotNone(cursor)
         print(f"\n  windows: Application event → SQLite in {latency * 1000:.0f} ms", file=sys.stderr)
+
+    def test_resumed_collector_still_receives_live_events(self) -> None:
+        """Regression: resuming a modern channel (PowerShell, Security) from a stored cursor read the
+        backlog, then never saw new events. Classic logs (Application) were not affected."""
+        import subprocess
+        channel = "Microsoft-Windows-PowerShell/Operational"
+
+        def rows() -> int:
+            return self.db.connect().execute(
+                "SELECT COUNT(*) FROM logs WHERE channel = ?", (channel,)).fetchone()[0]
+
+        def run_once(label: str) -> None:
+            holder: dict[str, Any] = {}
+
+            def factory(m):
+                holder["c"] = WindowsChannelCollector(channel, m.sink, m._on_status, m.db, poll_interval=0.25)
+                return [holder["c"]]
+            mgr = self.manager(factory)
+            mgr.start()
+            try:
+                self.assertTrue(wait_until(lambda: holder["c"].state in (ACTIVE, DEGRADED, UNAVAILABLE), 5))
+                if holder["c"].state != ACTIVE:
+                    self.skipTest(f"{channel} not readable: {holder['c'].detail}")
+                time.sleep(1.0)
+                mgr.wait_idle(10)
+                before = rows()
+                # Starting Windows PowerShell always logs engine-start events (40961/40962) here.
+                subprocess.run(["powershell.exe", "-NoProfile", "-Command", "exit 0"],
+                               capture_output=True, timeout=60)
+                self.assertTrue(wait_until(lambda: rows() > before, 10, 0.05),
+                                f"{label}: no new {channel} events were collected")
+            finally:
+                mgr.stop()
+
+        run_once("first run")
+        self.assertIsNotNone(self.db.get_collector_cursor("windows", channel))
+        run_once("after restart")   # resumes from the stored cursor
 
     def test_missing_channel_is_unavailable_and_security_degraded_without_admin(self) -> None:
         import ctypes

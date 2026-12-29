@@ -242,6 +242,10 @@ _CHANNEL_SHORT = {
 }
 
 
+def _xml_attr(value: str) -> str:
+    return value.replace("&", "&amp;").replace("'", "&apos;").replace("<", "&lt;")
+
+
 def windows_channel_label(channel: str) -> str:
     return f"Windows · {_CHANNEL_SHORT.get(channel, channel)}"
 
@@ -266,15 +270,23 @@ class WindowsChannelCollector(BaseCollector):
 
         cursor = self.db.get_collector_cursor(self.collector_id, self.channel) if self.db else None
         last = max(int(cursor) if cursor else 0, self._last_record or 0)
-        if last:
-            query = f"*[System[EventRecordID > {last}]]"
-        else:
-            query = f"*[System[TimeCreated[timediff(@SystemTime) <= {_FIRST_RUN_LOOKBACK_MS}]]]"
         self._signal = win32event.CreateEvent(None, True, True, None)  # manual reset, start signalled
         try:
-            self._sub = win32evtlog.EvtSubscribe(
-                self.channel, win32evtlog.EvtSubscribeStartAtOldestRecord,
-                SignalEvent=self._signal, Query=query)
+            if last:
+                # Resume with a bookmark. An "EventRecordID > N" XPath filter on a live subscription
+                # delivers the backlog but then never signals new events, so collection silently stops.
+                # If the bookmarked record has been overwritten, Windows starts at the oldest record.
+                bookmark = win32evtlog.EvtCreateBookmark(
+                    f"<BookmarkList><Bookmark Channel='{_xml_attr(self.channel)}' RecordId='{last}' "
+                    f"IsCurrent='true'/></BookmarkList>")
+                self._sub = win32evtlog.EvtSubscribe(
+                    self.channel, win32evtlog.EvtSubscribeStartAfterBookmark,
+                    SignalEvent=self._signal, Bookmark=bookmark)
+            else:
+                query = f"*[System[TimeCreated[timediff(@SystemTime) <= {_FIRST_RUN_LOOKBACK_MS}]]]"
+                self._sub = win32evtlog.EvtSubscribe(
+                    self.channel, win32evtlog.EvtSubscribeStartAtOldestRecord,
+                    SignalEvent=self._signal, Query=query)
         except pywintypes.error as exc:
             if exc.winerror == 5:
                 raise CollectorDegraded(
