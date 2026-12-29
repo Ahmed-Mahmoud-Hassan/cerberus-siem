@@ -123,6 +123,11 @@ class LeaveDialog(ModalDialog):
 
 
 # ---------------------------------------------------------------------------------- view
+def _wrap_label(lbl: QLabel) -> QLabel:
+    lbl.setWordWrap(True)
+    return lbl
+
+
 class SettingsView(QWidget):
     def __init__(self, ctx: Any, retention: RetentionManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -244,6 +249,8 @@ class SettingsView(QWidget):
             tiles.addWidget(t)
         tiles.addStretch(1)
         card.body.addLayout(tiles)
+        self.coverage_label = _wrap_label(label("Detections: checking telemetry…", "muted"))
+        card.body.addWidget(self.coverage_label)
         btns = QHBoxLayout()
         btns.setSpacing(12)
         self.import_yar_btn = button("Import .yar Rule File", None, "plus")
@@ -317,10 +324,37 @@ class SettingsView(QWidget):
         if not self.is_dirty():
             self._load_thresholds(self.config.thresholds)
         run_db(self.config.summary, on_result=self._on_rules_summary, owner=self)
+        run_db(self._coverage_snapshot, on_result=self._on_coverage, owner=self)
         run_db(self.db.list_audit, 200, on_result=self._fill_audit, owner=self)
         run_db(self._storage_snapshot, on_result=self._on_storage, owner=self)
         run_db(config_dir_world_writable, on_result=self._on_acl, owner=self)
         self._verify_chain()
+
+    def _coverage_snapshot(self) -> dict[str, Any]:
+        """Worker thread: which detections can see data on this machine (telemetry flags)."""
+        from src.engines import telemetry
+        engine = self.ctx.extras.get("detection_engine")
+        if engine is None:
+            from src.engines.detection_engine import DetectionEngine
+            engine = DetectionEngine(self.config.thresholds)
+        rules = engine.active_rules()
+        summary = telemetry.coverage_summary(rules, telemetry.detect_flags(self.config.thresholds))
+        summary["blind_rules"] = [
+            f"{r['name']} — needs " + ", ".join(telemetry.describe_requirement(m) for m in
+                                              telemetry.missing_requirements(r.get("requires", []), summary["flags"]))
+            for r in rules if r.get("enabled", True)
+            and telemetry.missing_requirements(r.get("requires", []), summary["flags"])]
+        summary["sigma_errors"] = list(getattr(engine, "sigma_errors", []))
+        return summary
+
+    def _on_coverage(self, summary: dict[str, Any]) -> None:
+        from src.engines.telemetry import coverage_text
+        self.coverage_label.setText(coverage_text(summary))
+        tip = summary.get("blind_rules") or []
+        errs = summary.get("sigma_errors") or []
+        lines = (["Blind detections:", *tip] if tip else ["Every detection has the data it needs."]) + \
+            (["", "Rejected Sigma rules:", *errs] if errs else [])
+        self.coverage_label.setToolTip("\n".join(lines))
 
     def _storage_snapshot(self) -> tuple[int, int, float]:
         import psutil
@@ -531,10 +565,18 @@ class SettingsView(QWidget):
             self.reload_btn.setEnabled(True)
             self._import_failed = False
             self._on_rules_summary(summary)
+            run_db(self._coverage_snapshot, on_result=self._on_coverage, owner=self)
             show_toast(self, f"Active rules reloaded ({summary.get('yara_rules', 0)} YARA, "
                              f"{summary.get('hash_count', 0):,} hashes) — ingestion uninterrupted.", "success")
 
-        run_db(self.config.reload_all, _actor(), on_result=done, owner=self,
+        def reload_all(actor: str) -> dict[str, Any]:
+            summary = self.config.reload_all(actor)
+            engine = self.ctx.extras.get("detection_engine")
+            if engine is not None:
+                engine.load_sigma()           # built-in + custom Sigma rules, same no-downtime swap
+            return summary
+
+        run_db(reload_all, _actor(), on_result=done, owner=self,
                on_error=lambda m: (self.reload_btn.setEnabled(True),
                                    show_toast(self, "Reload failed: " + m.splitlines()[0], "error")))
 

@@ -9,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 
-from src.core.database import Database, GuiThreadAccessError
+from src.core.database import MIGRATIONS, Database, GuiThreadAccessError
 from src.core.models import LogEvent, RuleFileInfo, SecurityAlert
 from src.core.seed import FIRST_SEED_ALERT_ID, seed_database, seed_if_empty
 
@@ -47,7 +47,7 @@ class SchemaTests(DatabaseTestCase):
         self.assertEqual(conn.execute("PRAGMA synchronous").fetchone()[0], 1)  # NORMAL
         self.assertEqual(conn.execute("PRAGMA foreign_keys").fetchone()[0], 1)
         self.assertEqual(conn.execute("PRAGMA auto_vacuum").fetchone()[0], 2)  # INCREMENTAL
-        self.assertEqual(self.db.schema_version(), 1)
+        self.assertEqual(self.db.schema_version(), len(MIGRATIONS))
         self.assertEqual(self.db.quick_check(), "ok")
 
     def test_schema_objects_exist(self) -> None:
@@ -60,8 +60,8 @@ class SchemaTests(DatabaseTestCase):
             self.assertIn(expected, names)
 
     def test_migrate_is_idempotent(self) -> None:
-        self.assertEqual(self.db.migrate(), 1)
-        self.assertEqual(self.db.migrate(), 1)
+        self.assertEqual(self.db.migrate(), len(MIGRATIONS))
+        self.assertEqual(self.db.migrate(), len(MIGRATIONS))
 
     def test_check_constraints(self) -> None:
         with self.assertRaises(sqlite3.IntegrityError):
@@ -226,7 +226,8 @@ class SeedTests(DatabaseTestCase):
         self.assertEqual(no_notes, 0)
         critical_active = conn.execute("""SELECT count(*) FROM alerts WHERE severity = 'CRITICAL'
                                           AND status IN ('Open','In Progress')""").fetchone()[0]
-        self.assertEqual(critical_active, 3)
+        # 3 CRITICAL by rule + the root brute force (HIGH 80 + privileged target 10 = 90 → CRITICAL)
+        self.assertEqual(critical_active, 4)
         self.assertTrue(self.db.verify_audit_chain())
 
     def test_seed_is_deterministic(self) -> None:

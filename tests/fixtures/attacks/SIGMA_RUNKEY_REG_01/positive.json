@@ -1,0 +1,25 @@
+{
+  "rule_id": "SIGMA_RUNKEY_REG_01",
+  "expect": {
+    "rule_id": "SIGMA_RUNKEY_REG_01",
+    "count": 1,
+    "severity": "HIGH",
+    "techniques": [
+      "T1547.001"
+    ]
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 4688,
+      "data": {
+        "SubjectUserName": "j.doe",
+        "NewProcessId": "0x1f4c",
+        "NewProcessName": "C:\\Windows\\System32\\reg.exe",
+        "CommandLine": "reg add HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run /v upd /t REG_SZ /d C:\\Users\\Public\\u.exe /f",
+        "ParentProcessName": "C:\\Windows\\explorer.exe"
+      }
+    }
+  ]
+}

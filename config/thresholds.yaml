@@ -21,6 +21,32 @@ temp_drops:
   watch_paths: ["C:\\Users\\*\\Downloads", "C:\\Windows\\Temp", "%TEMP%", "/tmp", "/var/tmp"]
   risky_extensions: [".exe", ".dll", ".scr", ".ps1", ".bat", ".cmd", ".vbs", ".js", ".hta", ".msi", ".jar", ".xlsm", ".docm"]
   auto_scan: true
+  # Known-benign file names (wildcards allowed). PowerShell writes and deletes this probe on every start.
+  exclude_names: ["__PSScriptPolicyTest_*"]
+# ATT&CK detections (MITRE T1110.003 password spraying, T1078 valid accounts, T1547.001 startup folder)
+password_spraying:
+  enabled: true
+  distinct_users: 5          # distinct usernames failing from one source...
+  window_seconds: 600        # ...within this window
+  cooldown_seconds: 600
+valid_accounts:
+  enabled: true
+  sequence_window_seconds: 600   # logon success within this time of a brute-force/spraying alert
+  baseline_learning_hours: 24    # per host: learn privileged remote logon sources before alerting
+persistence:
+  enabled: true
+  # Watched for any new file (not only risky extensions); kept apart from temp_drops on purpose.
+  watch_paths: ["%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup", "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\StartUp"]
+sigma:
+  enabled: true
+# Alert severity score = rule level (critical 95 / high 80 / medium 55 / low 30) + these modifiers, max 100.
+scoring:
+  privileged_target: 10
+  public_source_ip: 10
+  attack_chain: 15            # host already has alerts in 2+ other ATT&CK tactics...
+  critical_keyword: 10
+  chain_window_seconds: 3600  # ...within this window
+  privileged_users: ["administrator", "admin", "root", "domain admins", "enterprise admins"]
 scanner:
   max_batch_files: 50
   max_file_size_mb: 128

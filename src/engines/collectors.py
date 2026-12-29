@@ -477,9 +477,13 @@ class TempFolderWatcher(BaseCollector):
 
     def configure(self, thresholds: dict[str, Any]) -> None:
         td = thresholds.get("temp_drops", {})
+        pc = thresholds.get("persistence", {})
         with self._cfg_lock:
-            self._patterns = list(td.get("watch_paths", []))
+            self._patterns = list(td.get("watch_paths", [])) if td.get("enabled", True) else []
             self._extensions = tuple(e.lower() for e in td.get("risky_extensions", []))
+            # Startup folders (T1547.001): every new file matters, not only risky extensions.
+            self._persist_patterns = list(pc.get("watch_paths", [])) if pc.get("enabled", True) else []
+            self._persist_roots: set[str] = set()
 
     def reconfigure(self, thresholds: dict[str, Any]) -> None:
         """Hot-reload on thresholds_changed: restart the observer with the new paths."""
@@ -503,9 +507,11 @@ class TempFolderWatcher(BaseCollector):
 
         with self._cfg_lock:
             patterns = list(self._patterns)
-        paths = expand_watch_paths(patterns)
+            persist = expand_watch_paths(list(self._persist_patterns))
+            self._persist_roots = {os.path.normcase(os.path.abspath(p)) for p in persist}
+        paths = expand_watch_paths(patterns + list(self._persist_patterns))
         if not paths:
-            raise CollectorUnavailable("No configured temp/download folders exist on this machine")
+            raise CollectorUnavailable("No configured temp/download or Startup folders exist on this machine")
         observer = Observer()
         handler = _Handler()
         watched, failed = [], []
@@ -540,7 +546,9 @@ class TempFolderWatcher(BaseCollector):
             return
         with self._cfg_lock:
             exts = self._extensions
-        if exts and not path.lower().endswith(exts):
+            persist_roots = self._persist_roots
+        in_startup = os.path.normcase(os.path.abspath(os.path.dirname(path))) in persist_roots
+        if exts and not in_startup and not path.lower().endswith(exts):
             return
         try:
             size: int | None = os.path.getsize(path)
@@ -577,6 +585,6 @@ def build_default_collectors(thresholds: dict[str, Any], sink: Sink, on_status: 
         for path in ccfg.get("linux_files", []):
             if os.path.exists(path):
                 out.append(SyslogFileCollector(path, sink, on_status, db, **kw))
-    if thresholds.get("temp_drops", {}).get("enabled", True):
+    if thresholds.get("temp_drops", {}).get("enabled", True) or thresholds.get("persistence", {}).get("enabled", True):
         out.append(TempFolderWatcher(thresholds, sink, on_status, db, **kw))
     return out

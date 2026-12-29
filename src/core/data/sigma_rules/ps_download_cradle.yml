@@ -1,0 +1,39 @@
+title: PowerShell Download Cradle
+id: 6f1c2a3e-8b0d-4c57-9e21-3a5d7c9b1e01
+status: stable
+description: PowerShell script block runs downloaded content in memory (Invoke-Expression combined with a web download call).
+author: Cerberus SIEM
+level: high
+tags:
+  - attack.execution
+  - attack.t1059.001
+logsource:
+  product: windows
+  category: ps_script
+detection:
+  invoke:
+    ScriptBlockText|re|i: '\b(iex|invoke-expression)\b'
+  download:
+    ScriptBlockText|contains:
+      - 'DownloadString'
+      - 'DownloadData'
+      - 'Net.WebClient'
+      - 'Invoke-WebRequest'
+      - 'Invoke-RestMethod'
+      - 'Start-BitsTransfer'
+  condition: invoke and download
+falsepositives:
+  - Software installers that bootstrap themselves (for example package-manager install one-liners)
+cerberus:
+  rule_id: SIGMA_PS_CRADLE_01
+  title: PowerShell Download Cradle Executed
+  dedup:
+    key: '{rule_id}|{host}|{user}'
+    cooldown_seconds: 300
+  summary: 'Download cradle in PowerShell on {host}{by_user}'
+  guidance:
+    what: PowerShell fetched content from the network and executed it without saving a file, a common first stage of an attack.
+    steps:
+      - Read the script block in the evidence and identify the URL it downloads from.
+      - Check whether a user or a known installer ran it at that time.
+      - If unexpected, isolate the host and block the URL.

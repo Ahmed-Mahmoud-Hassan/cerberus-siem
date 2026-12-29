@@ -513,8 +513,8 @@ class SearchTests(PipelineTestCase):
 class EscalationTests(PipelineTestCase):
     def test_escalate_log_creates_open_alert_with_link_and_note(self) -> None:
         ev = LogEvent(ts=time.time(), severity="HIGH", os_source="Windows", category="Auth Failure",
-                      summary="Failed login for Administrator from 192.168.1.45", raw='{"EventID": 4625}',
-                      host="LAB-PC-04", source_ip="192.168.1.45", username="Administrator",
+                      summary="Failed login for j.doe from 192.168.1.45", raw='{"EventID": 4625}',
+                      host="LAB-PC-04", source_ip="192.168.1.45", username="j.doe",
                       event_id="4625", event_label="Failed Logon")
         (log_id,) = self.db.insert_logs([ev])
         created: list[dict] = []

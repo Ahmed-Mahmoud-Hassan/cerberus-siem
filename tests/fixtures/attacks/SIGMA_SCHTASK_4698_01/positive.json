@@ -1,0 +1,23 @@
+{
+  "rule_id": "SIGMA_SCHTASK_4698_01",
+  "expect": {
+    "rule_id": "SIGMA_SCHTASK_4698_01",
+    "count": 1,
+    "severity": "HIGH",
+    "techniques": [
+      "T1053.005"
+    ]
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 4698,
+      "data": {
+        "SubjectUserName": "j.doe",
+        "TaskName": "\\Updater",
+        "TaskContent": "<?xml version='1.0' encoding='UTF-16'?><Task><Actions Context='Author'><Exec><Command>C:\\Users\\j.doe\\AppData\\Local\\Temp\\u.exe</Command></Exec></Actions></Task>"
+      }
+    }
+  ]
+}

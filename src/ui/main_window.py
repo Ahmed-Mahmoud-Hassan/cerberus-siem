@@ -92,7 +92,9 @@ class MainWindow(QMainWindow):
         root.addWidget(right, 1)
         self.setCentralWidget(central)
 
-        self.controller = AlertIncidentController(ctx.db, self)
+        self.controller = AlertIncidentController(ctx.db, self,
+                                                  scoring_weights=ctx.config.thresholds.get("scoring"))
+        bus().thresholds_changed.connect(self.controller.configure_scoring)
         # Isolated raw-byte scanner on its own QThread (plan §6.1); independent of the pipeline.
         self.scanner = MalwareScannerEngine(ctx.db, ctx.config, self.controller, self)
         self.pipeline: LogPipelineManager | None = None
@@ -197,6 +199,7 @@ class MainWindow(QMainWindow):
             # Detection runs inside the pipeline consumer, before each batch is stored (ASR-03, plan §7.1).
             self.detection = DetectionCoordinator(DetectionEngine(self.ctx.config.thresholds), self.ctx.db,
                                                   self.controller, self.scanner)
+            self.ctx.extras["detection_engine"] = self.detection.engine
             self.pipeline = LogPipelineManager(self.ctx.db, self.ctx.config, detection=self.detection,
                                                scanner=self.scanner, parent=self)
             self.pipeline.start()

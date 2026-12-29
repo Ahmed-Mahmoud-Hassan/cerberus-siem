@@ -1,0 +1,29 @@
+title: Scheduled Task Created with schtasks
+id: 4d7f0a2c-6e8b-4c1d-9f3a-8b2c4d6e7f04
+status: stable
+description: schtasks.exe was run with /create to register a scheduled task.
+author: Cerberus SIEM
+level: medium
+tags:
+  - attack.persistence
+  - attack.execution
+  - attack.t1053.005
+logsource:
+  product: windows
+  category: process_creation
+detection:
+  image:
+    Image|endswith: '\schtasks.exe'
+  create:
+    CommandLine|windash|contains: '-create'
+  condition: image and create
+falsepositives:
+  - Administrators and installers creating tasks on purpose
+cerberus:
+  rule_id: SIGMA_SCHTASKS_CREATE_01
+  summary: 'schtasks /create on {host}{by_user}: {command_line}'
+  guidance:
+    what: A scheduled task was created from the command line.
+    steps:
+      - Read the full command line to see what the task runs and when.
+      - If unexpected, delete the task (schtasks /delete) and scan the program it runs.

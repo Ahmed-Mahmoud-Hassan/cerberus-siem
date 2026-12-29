@@ -7,6 +7,7 @@ from typing import Any
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPersistentModelIndex, Qt
 from PySide6.QtGui import QColor, QFont
 
+from src.core.models import strip_requirement_codes
 from src.ui.theme import PALETTE, font_family
 from src.ui.widgets.icons import load_icon
 
@@ -35,7 +36,11 @@ def mono_summary(row: dict[str, Any]) -> bool:
 
 
 def row_from_event(ev: Any) -> dict[str, Any]:
-    return {k: getattr(ev, k) for k in ROW_KEYS}
+    row = {k: getattr(ev, k) for k in ROW_KEYS}
+    row["summary"] = strip_requirement_codes(row["summary"])
+    if row["rule_match"]:
+        row["rule_match"] = strip_requirement_codes(row["rule_match"])
+    return row
 
 
 def row_matches(row: dict[str, Any], severity: str | None, os_source: str | None,

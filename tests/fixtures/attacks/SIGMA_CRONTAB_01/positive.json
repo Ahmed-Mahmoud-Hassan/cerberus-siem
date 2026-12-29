@@ -1,0 +1,17 @@
+{
+  "rule_id": "SIGMA_CRONTAB_01",
+  "expect": {
+    "rule_id": "SIGMA_CRONTAB_01",
+    "count": 1,
+    "severity": "MEDIUM",
+    "techniques": [
+      "T1053.003"
+    ]
+  },
+  "events": [
+    {
+      "kind": "linux",
+      "line": "Jan 15 08:00:00 ubuntu-node-01 crontab[4242]: (deploy) REPLACE (deploy)"
+    }
+  ]
+}

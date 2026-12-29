@@ -41,14 +41,30 @@ def escalation_category(event: LogEvent) -> str:
 
 
 class AlertIncidentController(QObject):
-    def __init__(self, db: Database, parent: QObject | None = None) -> None:
+    def __init__(self, db: Database, parent: QObject | None = None,
+                 scoring_weights: dict | None = None) -> None:
         super().__init__(parent)
         self.db = db
+        from src.engines.scoring import Scorer   # engines → core at construction time is fine
+        self.scorer = Scorer(scoring_weights, host_tactics=db.host_tactics_since)
+
+    def configure_scoring(self, thresholds: dict) -> None:
+        """Hot-reload of ``thresholds.yaml → scoring:``."""
+        self.scorer.configure(thresholds.get("scoring", {}))
 
     # ------------------------------------------------------------------ create
+    def prepare_alert(self, alert: SecurityAlert) -> None:
+        """ATT&CK tags (from the rule, else by rule id) and the severity score, before persisting (FR-12).
+        Manual incidents stay untagged; every alert is scored."""
+        from src.core import mitre
+        if not alert.mitre and alert.rule_id not in ("MANUAL", MANUAL_ESCALATION_RULE):
+            alert.mitre = mitre.tags_for_rule_id(alert.rule_id)
+        self.scorer.apply(alert)
+
     def create_alert(self, alert: SecurityAlert, log_ids: Iterable[int] = (),
                      auto_note: str | None = None) -> int:
-        """Commit the alert (+ evidence links + System Auto-Log note) and broadcast it."""
+        """Tag + score, commit the alert (+ evidence links + System Auto-Log note) and broadcast it."""
+        self.prepare_alert(alert)
         alert_id, note = self.db.create_alert_bundle(alert, log_ids, auto_note, NoteRole.SYSTEM.value)
         b = bus()
         b.alert_created.emit(alert.to_dict())
@@ -190,16 +206,26 @@ class AlertIncidentController(QObject):
         bus().note_added.emit(alert_id, note.to_dict())
         return note
 
-    def escalate_alert(self, alert_id: int, severity: str, summary: str | None, note: str) -> None:
-        """Detection-driven severity raise (brute force reaching critical_count); never on resolved cases."""
+    def escalate_alert(self, alert_id: int, severity: str, summary: str | None, note: str,
+                       reason: str | None = None) -> bool:
+        """Detection-driven severity raise (brute force reaching critical_count); never on resolved cases.
+
+        Severity, score and score breakdown change together (``scoring.apply_escalation``), so
+        ``band(severity_score) == severity`` always holds. Returns True when the alert changed."""
+        from src.engines.scoring import apply_escalation
         current = self.db.get_alert(alert_id)
         if current is None or current.status == AlertStatus.RESOLVED.value:
-            return
+            return False
         if SEVERITY_RANK.get(severity, 0) <= SEVERITY_RANK.get(current.severity, 0):
-            return
-        self.db.update_alert_severity(alert_id, severity, summary)
+            return False
+        res = apply_escalation(current, severity, reason or _short_reason(note))
+        if res is None:
+            return False
+        self.db.update_alert_escalation(alert_id, res.severity, res.score,
+                                        res.evidence_with_breakdown(current.evidence_json), summary)
         self.add_system_note(alert_id, note)
         bus().alert_updated.emit(alert_id, current.status, current.status)
+        return True
 
     def delete_alert(self, alert_id: int) -> int:
         """Delete a case (notes + evidence links cascade), audited (US-SEC-04)."""
@@ -213,6 +239,11 @@ class AlertIncidentController(QObject):
         b.alert_deleted.emit(alert_id)
         b.open_alert_count.emit(self.db.count_open_alerts())
         return n_notes
+
+
+def _short_reason(note: str) -> str:
+    text = re.sub(r"^Escalated to \w+ by Detection Engine:\s*", "", note or "").strip()
+    return (text[:157] + "...") if len(text) > 160 else (text or "detection escalation")
 
 
 def scan_dedup_keys(sha256: str) -> list[str]:

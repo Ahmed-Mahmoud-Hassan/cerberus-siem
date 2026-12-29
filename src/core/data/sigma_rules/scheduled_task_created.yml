@@ -1,0 +1,47 @@
+title: Scheduled Task Created
+id: 9c4a7e1b-3d5f-4b8a-a6c2-7f0e1d2b3c03
+status: stable
+description: A scheduled task was registered (Security event 4698). Raised to high when the task runs a script host or a program in a user-writable folder.
+author: Cerberus SIEM
+level: medium
+tags:
+  - attack.persistence
+  - attack.t1053.005
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID: 4698
+  microsoft_task:
+    TaskName|startswith: '\Microsoft\'
+  risky_action:
+    TaskContent|contains:
+      - 'powershell'
+      - 'pwsh'
+      - 'cmd.exe'
+      - 'wscript'
+      - 'cscript'
+      - 'mshta'
+      - 'rundll32'
+      - 'regsvr32'
+      - '\AppData\'
+      - '\Temp\'
+      - '\Users\Public\'
+      - '\Downloads\'
+  condition: selection and not (microsoft_task and not risky_action)
+falsepositives:
+  - Software updaters that register their own tasks
+cerberus:
+  rule_id: SIGMA_SCHTASK_4698_01
+  requires: [security_log]
+  summary: 'Scheduled task {TaskName} created on {host}{by_user}'
+  raise_level:
+    condition: risky_action
+    level: high
+  guidance:
+    what: A new scheduled task can run a program at logon, at boot or on a timer, so it is a common way to persist.
+    steps:
+      - Read the task action (Command and Arguments) in the evidence.
+      - Check whether the user or an installer created it.
+      - If unexpected, delete the task and scan the program it runs.

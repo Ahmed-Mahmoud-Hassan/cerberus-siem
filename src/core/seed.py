@@ -313,11 +313,11 @@ def scenario_encoded(rng: random.Random, ts: float, host: str, host_os: str, use
                      severity: str = "HIGH") -> Scenario:
     b64 = encode_powershell(script)
     cmd = f"powershell.exe -NoP -enc {b64}"
-    ev = make_win_process(ts, host, host_os, user, cmd, severity="WARNING", rule_match="Encoded PowerShell (FR-06)")
+    ev = make_win_process(ts, host, host_os, user, cmd, severity="WARNING", rule_match="Encoded PowerShell")
     alert = SecurityAlert(
         severity=severity, category="Encoded Command", rule_id="ENCODED_PS_01", rule_ref="FR-06",
         title=f"Encoded PowerShell Execution on {host}",
-        summary=f"powershell.exe -enc {b64[:16]}... (FR-06)", source="Windows", host=host, username=user,
+        summary=f"powershell.exe -enc {b64[:16]}...", source="Windows", host=host, username=user,
         created_at=ts + 1,
         evidence_json=json.dumps({"event_id": 4688, "timestamp": _iso(ts), "host": host, "user": user,
                                   "command_line": cmd, "decoded_script": script,
@@ -330,7 +330,7 @@ def scenario_encoded(rng: random.Random, ts: float, host: str, host_os: str, use
 def scenario_temp_exec(rng: random.Random, ts: float, host: str, host_os: str, user: str, path: str,
                        size_mb: float, image: str = "chrome.exe") -> Scenario:
     ev = make_win_file_create(ts, host, host_os, user, path, image, size_mb,
-                              rule_match="Temp Folder Executable (FR-07)")
+                              rule_match="Temp Folder Executable")
     alert = SecurityAlert(
         severity="MEDIUM", category="Temp Executable", rule_id="TEMP_EXEC_01", rule_ref="FR-07",
         title=f"Suspicious Executable Dropped in Temp Folder on {host}",
@@ -511,6 +511,12 @@ def seed_database(db: Database, now: float | None = None, rng_seed: int = 1337,
     alert_cols = ("id", *_ALERT_COLUMNS)
     alert_sql = f"INSERT INTO alerts ({', '.join(alert_cols)}) VALUES ({', '.join('?' * len(alert_cols))})"
     note_count = 0
+    from src.core import mitre
+    from src.engines.scoring import Scorer
+    scorer = Scorer()
+    for sc in scenarios:
+        sc.alert.mitre = mitre.tags_for_rule_id(sc.alert.rule_id)
+        scorer.apply(sc.alert)
     with db.transaction() as conn:
         for ev in all_logs:
             ev.id = int(conn.execute(log_sql, tuple(getattr(ev, c) for c in _LOG_COLUMNS)).lastrowid)
@@ -520,6 +526,8 @@ def seed_database(db: Database, now: float | None = None, rng_seed: int = 1337,
             a.origin = SEED_ORIGIN
             a.updated_at = a.updated_at or a.created_at
             conn.execute(alert_sql, tuple(getattr(a, c) for c in alert_cols))
+            conn.executemany("INSERT OR IGNORE INTO alert_mitre(alert_id, tactic, technique_id, is_primary) "
+                             "VALUES (?, ?, ?, ?)", [(a.id, t.tactic, t.technique_id, int(t.primary)) for t in a.mitre])
             conn.executemany("INSERT OR IGNORE INTO alert_log_links(alert_id, log_id) VALUES (?, ?)",
                              [(a.id, ev.id) for ev in sc.logs])
             created_note = (a.created_at, NoteRole.SYSTEM.value,

@@ -76,6 +76,49 @@ def _val(d: dict[str, Any], *keys: str) -> str | None:
     return None
 
 
+def _int_or_none(v: Any) -> int | None:
+    """Decimal integer field → int; anything else → None (never raises)."""
+    if v is None:
+        return None
+    try:
+        text = str(v).strip()
+        return int(text) if text.isdigit() else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _hex_or_int(v: Any) -> int | None:
+    """Security-log process ids are hex (``0x1a2c``); Sysmon's are decimal. Never raises."""
+    if v is None:
+        return None
+    text = str(v).strip().lower()
+    try:
+        if text.startswith("0x"):
+            return int(text, 16)
+        return int(text) if text.isdigit() else None
+    except ValueError:
+        return None
+
+
+_EXE_IN_CMD = re.compile(r"^(.+?\.(?:exe|com|bat|cmd|ps1|vbs|js|scr|dll|sys|msi|hta))(?:\s|$)", re.I)
+
+
+def _path_from_cmd(cmd: Any) -> str | None:
+    """Executable path at the start of a command line (``"C:\\a b\\x.exe" -k`` → ``C:\\a b\\x.exe``)."""
+    if cmd is None:
+        return None
+    text = str(cmd).strip()
+    if not text:
+        return None
+    if text[0] == '"':
+        end = text.find('"', 1)
+        return text[1:end].strip() or None if end > 1 else None
+    m = _EXE_IN_CMD.match(text)
+    if m:
+        return m.group(1)
+    return text.split()[0]
+
+
 def parse_windows_time(value: str) -> float:
     """``2026-12-09T10:10:29.6149306Z`` (7 fractional digits) → epoch seconds."""
     m = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:?\d\d)?$", value.strip())
@@ -278,9 +321,44 @@ def _win_logon_success(ev: _WinEvent) -> dict[str, Any]:
     user = _win_user(ev, "TargetUserName")
     ip = _val(ev.data, "IpAddress") or "Local"
     lt = _val(ev.data, "LogonType") or "?"
+    proc_path = _val(ev.data, "ProcessName")
     return dict(severity="INFO", category="Authentication", event_label="Successful Logon",
-                source_ip=ip, username=user, process=_val(ev.data, "ProcessName") or "winlogon.exe",
+                source_ip=ip, username=user, process=proc_path or "winlogon.exe",
+                pid=_hex_or_int(_val(ev.data, "ProcessId")), file_path=proc_path,
                 summary=f"Successful logon for {user or 'unknown'} from {ip} (LogonType {lt})")
+
+
+def _win_explicit_logon(ev: _WinEvent) -> dict[str, Any]:
+    user = _win_user(ev, "TargetUserName")
+    actor = _win_user(ev, "SubjectUserName")
+    ip = _val(ev.data, "IpAddress") or "Local"
+    target = _val(ev.data, "TargetServerName")
+    proc_path = _val(ev.data, "ProcessName")
+    return dict(severity="INFO", category="Authentication", event_label="Explicit Credential Logon",
+                source_ip=ip, username=user, process=proc_path, file_path=proc_path,
+                pid=_hex_or_int(_val(ev.data, "ProcessId")),
+                summary=f"Explicit credentials for {user or 'unknown'} used by {actor or 'unknown'}"
+                        + (f" to {target}" if target else ""))
+
+
+def _win_special_privileges(ev: _WinEvent) -> dict[str, Any]:
+    user = _win_user(ev, "SubjectUserName")
+    return dict(severity="INFO", category="Authentication", event_label="Special Privileges Assigned",
+                username=user, source_ip="Local",
+                summary=f"Special privileges assigned to new logon for {user or 'unknown'}")
+
+
+def _win_task_created(ev: _WinEvent) -> dict[str, Any]:
+    task = _val(ev.data, "TaskName") or "unknown"
+    user = _win_user(ev, "SubjectUserName")
+    content = _val(ev.data, "TaskContent") or ""
+    cmd = re.search(r"<Command>(.*?)</Command>", content, re.S)
+    args = re.search(r"<Arguments>(.*?)</Arguments>", content, re.S)
+    command = html.unescape(cmd.group(1).strip()) if cmd else None
+    full = " ".join(x for x in (command, html.unescape(args.group(1).strip()) if args else None) if x) or None
+    return dict(severity="WARNING", category="System", event_label="Scheduled Task Created",
+                username=user, process=command, command_line=full, file_path=_path_from_cmd(command),
+                summary=f"Scheduled task created: {task}" + (f" ({_clip(full, 80)})" if full else ""))
 
 
 def _win_logon_failure(ev: _WinEvent) -> dict[str, Any]:
@@ -299,15 +377,32 @@ def _win_logon_failure(ev: _WinEvent) -> dict[str, Any]:
     if sub:
         summary += f" (SubStatus {sub})"
     return dict(severity="HIGH", category="Auth Failure", event_label=label, source_ip=ip, username=user,
-                process=process, summary=summary)
+                process=process, pid=_hex_or_int(_val(data, "ProcessId")), file_path=_val(data, "ProcessName"),
+                summary=summary)
 
 
 def _win_process(ev: _WinEvent) -> dict[str, Any]:
-    cmd = _val(ev.data, "CommandLine") or _val(ev.data, "NewProcessName", "Image") or "unknown"
+    cmd_line = _val(ev.data, "CommandLine")
+    image = _val(ev.data, "NewProcessName", "Image")
+    cmd = cmd_line or image or "unknown"
     user = _val(ev.data, "SubjectUserName", "User")
+    pid = _hex_or_int(_val(ev.data, "NewProcessId")) if ev.event_id == "4688" else \
+        _int_or_none(_val(ev.data, "ProcessId"))
     return dict(severity="INFO", category="Process Execution", event_label="Process Creation",
                 username=user.split("\\")[-1] if user else None, process=cmd, source_ip="Local",
-                summary=_clip(cmd, 140))
+                pid=pid, command_line=cmd_line, file_path=image, summary=_clip(cmd, 140))
+
+
+def _sysmon_network(ev: _WinEvent) -> dict[str, Any]:
+    image = _val(ev.data, "Image")
+    user = _val(ev.data, "User")
+    src, dst = _val(ev.data, "SourceIp"), _val(ev.data, "DestinationIp")
+    port = _val(ev.data, "DestinationPort")
+    name = PurePath(image).name if image else "unknown"
+    return dict(severity="INFO", category="Network Connection", event_label="Network Connection",
+                process=name, file_path=image, pid=_int_or_none(_val(ev.data, "ProcessId")),
+                username=user.split("\\")[-1] if user else None, source_ip=src or "Local", dst_ip=dst,
+                summary=f"{name} connected to {dst or '?'}" + (f":{port}" if port else ""))
 
 
 def _win_scriptblock(ev: _WinEvent) -> dict[str, Any] | None:
@@ -317,7 +412,7 @@ def _win_scriptblock(ev: _WinEvent) -> dict[str, Any] | None:
     sev = _LEVEL_SEVERITY.get(ev.level, "INFO")
     return dict(severity="WARNING" if sev in ("WARNING", "HIGH", "CRITICAL") else "INFO",
                 category="Process Execution", event_label="Script Block Logging",
-                process="powershell.exe", source_ip="Local",
+                process="powershell.exe", source_ip="Local", file_path=_val(ev.data, "Path"),
                 summary=f"ScriptBlock executed: {_clip(script, 100)}")
 
 
@@ -327,6 +422,7 @@ def _sysmon_file_create(ev: _WinEvent) -> dict[str, Any]:
     user = _val(ev.data, "User")
     return dict(severity="INFO", category="File System", event_label="FileCreate",
                 file_path=path, process=PurePath(image).name if image else None, source_ip="Local",
+                pid=_int_or_none(_val(ev.data, "ProcessId")),
                 username=user.split("\\")[-1] if user else None, summary=f"Created {path}")
 
 
@@ -340,7 +436,8 @@ def _win_service_installed(ev: _WinEvent) -> dict[str, Any]:
     svc = _val(ev.data, "ServiceName") or "unknown"
     image = _val(ev.data, "ImagePath", "ImageFile")
     return dict(severity="WARNING", category="System", event_label="Service Installed",
-                process=image, file_path=None, summary=f"New service installed: {svc} ({image or 'no image path'})")
+                process=image, command_line=image, file_path=_path_from_cmd(image),
+                summary=f"New service installed: {svc} ({image or 'no image path'})")
 
 
 def _win_share(ev: _WinEvent) -> dict[str, Any]:
@@ -385,6 +482,9 @@ def _win_generic(ev: _WinEvent) -> dict[str, Any]:
 
 _WIN_HANDLERS: dict[tuple[str, str], Any] = {
     ("*", "4624"): _win_logon_success,
+    ("*", "4648"): _win_explicit_logon,
+    ("*", "4672"): _win_special_privileges,
+    ("*", "4698"): _win_task_created,
     ("*", "4625"): _win_logon_failure,
     ("*", "4771"): _win_logon_failure,
     ("*", "4776"): _win_logon_failure,
@@ -399,6 +499,7 @@ _WIN_HANDLERS: dict[tuple[str, str], Any] = {
     ("*", "4732"): _win_account_change,
     ("*", "4740"): _win_account_change,
     ("sysmon", "1"): _win_process,
+    ("sysmon", "3"): _sysmon_network,
     ("sysmon", "11"): _sysmon_file_create,
 }
 # Event ids rendered with a dedicated handler: the collector skips the (slow)
@@ -490,7 +591,7 @@ def _sudo_incorrect(m: re.Match[str], prog: str) -> dict[str, Any]:
 def _sudo_command(m: re.Match[str], prog: str) -> dict[str, Any]:
     cmd = m.group("cmd").strip()
     return dict(severity="INFO", category="Authentication", event_label="Sudo Command",
-                username=m.group("user"), process=f"sudo {cmd}",
+                username=m.group("user"), process=f"sudo {cmd}", command_line=cmd,
                 summary=f"sudo session opened for {m.group('user')} (COMMAND={cmd})")
 
 
@@ -502,7 +603,15 @@ def _session_opened(m: re.Match[str], prog: str) -> dict[str, Any]:
 
 def _cron(m: re.Match[str], prog: str) -> dict[str, Any]:
     return dict(severity="INFO", category="System", event_label="Cron Job", username=m.group("user"),
-                process=m.group("cmd"), summary=None)  # summary = raw CRON line (mono in the table)
+                process=m.group("cmd"), command_line=m.group("cmd"),
+                summary=None)  # summary = raw CRON line (mono in the table)
+
+
+def _crontab_change(m: re.Match[str], prog: str) -> dict[str, Any]:
+    action = m.group("action")
+    return dict(severity="WARNING" if action in ("REPLACE", "BEGIN EDIT") else "INFO", category="System",
+                event_label=f"Crontab {action.title()}", username=m.group("user"), process="crontab",
+                summary=f"crontab {action} for {m.group('target')} by {m.group('user')}")
 
 
 def _ufw(m: re.Match[str], prog: str) -> dict[str, Any]:
@@ -512,7 +621,7 @@ def _ufw(m: re.Match[str], prog: str) -> dict[str, Any]:
     parts = [f"UFW {action}"] + [f"{k}={field_vals[k]}" for k in ("IN", "SRC", "DPT", "PROTO") if field_vals.get(k)]
     return dict(severity="WARNING" if action == "BLOCK" else "INFO", category="Firewall",
                 event_label=f"UFW {action}", source_ip=field_vals.get("SRC"), process="kernel",
-                summary=" ".join(parts))
+                dst_ip=field_vals.get("DST") or None, summary=" ".join(parts))
 
 
 def _new_user(m: re.Match[str], prog: str) -> dict[str, Any]:
@@ -532,6 +641,8 @@ _LINUX_RULES: list[tuple[str | None, re.Pattern[str], Any]] = [
     (None, re.compile(r"pam_unix\((?P<svc>[\w-]+):session\): session opened for user (?P<user>[^\s(]+)"),
      _session_opened),
     ("CRON", re.compile(r"^\((?P<user>[^)]+)\) CMD \((?P<cmd>.*)\)\s*$"), _cron),
+    ("crontab", re.compile(r"^\((?P<user>[^)]+)\) (?P<action>REPLACE|BEGIN EDIT|END EDIT|LIST|DELETE) "
+                           r"\((?P<target>[^)]+)\)"), _crontab_change),
     (None, re.compile(r"\[UFW (?P<action>ALLOW|BLOCK|AUDIT|LIMIT BLOCK)\]"), _ufw),
     (None, re.compile(r"new user: name=(?P<user>[^,\s]+)"), _new_user),
 ]
@@ -586,6 +697,7 @@ class LinuxLogParser(BaseLogParser):
         if fields.get("summary") is None:
             fields["summary"] = _clip(f"{prog_key}[{pid}]: {msg}" if pid else f"{prog_key}: {msg}", 160)
         channel = raw.channel or ("auth.log" if fields["category"] == "Authentication" else "syslog")
+        fields.setdefault("pid", _int_or_none(pid))
         return LogEvent(ts=ts, os_source="Linux", channel=channel, event_id=prog_key, host=host,
                         host_os=raw.host_os or "Linux", raw=line, **fields)
 

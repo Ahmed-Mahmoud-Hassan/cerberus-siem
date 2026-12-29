@@ -11,6 +11,8 @@ a = Analysis(
     datas=[
         # Read-only UI resources, loaded via src.core.paths.RES_ROOT
         (str(ROOT / "src" / "ui" / "theme.qss"), "src/ui"),
+        # ATT&CK catalogue + built-in Sigma rules: bundled (read-only), never copied to config/
+        (str(ROOT / "src" / "core" / "data"), "src/core/data"),
         (str(ROOT / "src" / "ui" / "assets"), "src/ui/assets"),
         # Default thresholds / YARA rules / hash lists, copied next to the exe on first run
         (str(ROOT / "config"), "default_config"),

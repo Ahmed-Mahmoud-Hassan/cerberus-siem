@@ -1,0 +1,45 @@
+title: Office Application Spawns Shell or Script Host
+id: 2b8e4d6a-1c3f-4a9e-b7d0-5e6f8a9c0d02
+status: stable
+description: A Microsoft Office program started a command shell or script host, typical of a malicious macro document.
+author: Cerberus SIEM
+level: high
+tags:
+  - attack.execution
+  - attack.t1059
+  - attack.t1204.002
+logsource:
+  product: windows
+  category: process_creation
+detection:
+  parent:
+    ParentImage|endswith:
+      - '\winword.exe'
+      - '\excel.exe'
+      - '\powerpnt.exe'
+      - '\outlook.exe'
+      - '\msaccess.exe'
+      - '\mspub.exe'
+      - '\onenote.exe'
+  child:
+    Image|endswith:
+      - '\cmd.exe'
+      - '\powershell.exe'
+      - '\pwsh.exe'
+      - '\wscript.exe'
+      - '\cscript.exe'
+      - '\mshta.exe'
+      - '\rundll32.exe'
+      - '\regsvr32.exe'
+  condition: parent and child
+falsepositives:
+  - Office add-ins that launch helper scripts
+cerberus:
+  rule_id: SIGMA_OFFICE_SHELL_01
+  summary: 'Office app started a shell on {host}{by_user}: {command_line}'
+  guidance:
+    what: A document opened in Office launched a shell or script host, which is how macro malware runs its payload.
+    steps:
+      - Identify the document that was open (parent process and user).
+      - Scan the document with the File Scanner.
+      - If unexpected, isolate the host.

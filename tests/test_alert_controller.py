@@ -25,7 +25,7 @@ _APP = QCoreApplication.instance() or QCoreApplication([])
 def alert(**kw) -> SecurityAlert:
     base = dict(severity="HIGH", category="Brute-Force Login", rule_id="BRUTE_FORCE_01", rule_ref="FR-05",
                 title="Password Brute-Force Attempt Detected", summary="5 failed logins", source="Windows",
-                host="LAB-PC-04", source_ip="10.0.0.14", username="Administrator")
+                host="LAB-PC-04", source_ip="10.0.0.14", username="j.doe")   # non-privileged: no score uplift
     base.update(kw)
     return SecurityAlert(**base)
 
@@ -222,7 +222,7 @@ class DetectionPipelineTests(ControllerTestCase):
                "<Provider Name='Microsoft-Windows-Security-Auditing'/><EventID>4625</EventID><Level>0</Level>"
                f"<TimeCreated SystemTime='{stamp}'/><EventRecordID>{i}</EventRecordID><Channel>Security</Channel>"
                "<Computer>LAB-PC-04</Computer><Security/></System><EventData>"
-               "<Data Name='TargetUserName'>Administrator</Data><Data Name='IpAddress'>192.168.1.45</Data>"
+               "<Data Name='TargetUserName'>j.doe</Data><Data Name='IpAddress'>192.168.1.45</Data>"
                "<Data Name='SubStatus'>0xc000006a</Data></EventData></Event>")
         return RawRecord(kind="windows", payload=xml)
 

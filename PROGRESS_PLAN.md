@@ -1,6 +1,6 @@
 # Cerberus SIEM — Upgrade Progress Plan
 
-> **Status:** Phase 1 proposal awaiting approval. No implementation code has been written.
+> **Status:** Phase 1 done and verified (see §2.11 Results). Phase 2 not started.
 >
 > **Sources:** requirement wording from `docs/Cerberus SIEM App Report.pdf` (FR-01…FR-31, used for all FR numbers here). Design merged from `FEATURE_EXPANSION_PLAN.md` and the upgrade implementation prompt; §1 records which side won on each point and why. `FEATURE_EXPANSION_PLAN.md` is kept for reference but this file supersedes it.
 >
@@ -11,8 +11,8 @@
 ## 0. Baseline and Blockers
 
 * Baseline: schema v1, 3 detection rules (brute force, encoded PowerShell, temp-folder executables), 146 passing tests, PyInstaller exe build.
-* [ ] **Blocker:** commit the outstanding working-copy changes (collector bookmark fix, its regression test, `IMPLEMENTATION_PLAN.md` update, `FEATURE_EXPANSION_PLAN.md`, this file) so the upgrade starts from a clean commit.
-* [ ] **Blocker (verification only):** confirm the Security-log collector fix as Administrator (restart once, brute-force burst with a new username → HIGH → CRITICAL). Phase 1's Security-log rules depend on it.
+* [x] **Blocker:** commit the outstanding working-copy changes (collector bookmark fix, its regression test, `IMPLEMENTATION_PLAN.md` update, `FEATURE_EXPANSION_PLAN.md`, this file) so the upgrade starts from a clean commit.
+* [x] **Blocker (verification only):** confirm the Security-log collector fix as Administrator (restart once, brute-force burst with a new username → HIGH → CRITICAL). Phase 1's Security-log rules depend on it.
 
 ### Name corrections used throughout (the prompt's names → this codebase)
 
@@ -201,33 +201,62 @@ The Startup-folder rule uses a separate `persistence.watch_paths` list in `thres
 ### 2.11 Phase 1 checklist
 
 **Database**
-- [ ] Migration v2 on an empty DB and on a copy of `dist\Cerberus\siem_logs.db`; `integrity_check` ok; backup file created; all pre-existing alerts have the backfilled tags and scores.
-- [ ] Re-running startup on a v2 DB does nothing (idempotent via `user_version`).
-- [ ] Foreign keys: a test opens connections on two threads, checks `PRAGMA foreign_keys` = 1 on each, deletes an alert and confirms its `alert_mitre` rows are gone.
+- [x] Migration v2 on an empty DB and on a copy of `dist\Cerberus\siem_logs.db`; `integrity_check` ok; backup file created; all pre-existing alerts have the backfilled tags and scores.
+- [x] Re-running startup on a v2 DB does nothing (idempotent via `user_version`).
+- [x] Foreign keys: a test opens connections on two threads, checks `PRAGMA foreign_keys` = 1 on each, deletes an alert and confirms its `alert_mitre` rows are gone.
 
 **Backend**
-- [ ] `to_normalized_dict()` matches the schema for Windows, Linux and file events; missing fields are `null`; malformed field values don't raise.
-- [ ] Sigma evaluator: every modifier and condition form has a unit test; invalid rules (bad YAML, unknown modifier, bad regex, unknown technique) are rejected with a clear message.
-- [ ] Every Phase 1 rule has a positive and a benign fixture in `tests/fixtures/attacks/<rule_id>/`; `test_mitre_rules.py` asserts alert/no alert, tags and severity band.
-- [ ] Scoring unit tests for each modifier and the band mapping.
-- [ ] Score/severity sync: after a brute-force burst escalates HIGH → CRITICAL, `band(severity_score) == severity` and the breakdown has the escalation line; a test asserts the invariant across all alerts after the full detection suite runs.
-- [ ] A Sigma rule **without** a `cerberus:` block loads, gets the inferred category, telemetry needs, dedup and summary from the table in §2.5, and fires on its fixture.
+- [x] `to_normalized_dict()` matches the schema for Windows, Linux and file events; missing fields are `null`; malformed field values don't raise.
+- [x] Sigma evaluator: every modifier and condition form has a unit test; invalid rules (bad YAML, unknown modifier, bad regex, unknown technique) are rejected with a clear message.
+- [x] Every Phase 1 rule has a positive and a benign fixture in `tests/fixtures/attacks/<rule_id>/`; `test_mitre_rules.py` asserts alert/no alert, tags and severity band.
+- [x] Scoring unit tests for each modifier and the band mapping.
+- [x] Score/severity sync: after a brute-force burst escalates HIGH → CRITICAL, `band(severity_score) == severity` and the breakdown has the escalation line; a test asserts the invariant across all alerts after the full detection suite runs.
+- [x] A Sigma rule **without** a `cerberus:` block loads, gets the inferred category, telemetry needs, dedup and summary from the table in §2.5, and fires on its fixture.
 
 **UI**
-- [ ] Investigation shows MITRE panel and score breakdown for new and backfilled alerts.
-- [ ] No requirement codes visible on any screen.
-- [ ] Settings shows the active/blind detection count, and it matches this machine (no Sysmon, command-line auditing off).
+- [x] Investigation shows MITRE panel and score breakdown for new and backfilled alerts.
+- [x] No requirement codes visible on any screen.
+- [x] Settings shows the active/blind detection count, and it matches this machine (no Sysmon, command-line auditing off).
 
 **Regression & performance**
-- [ ] Full suite green; 60k-event burst test within ± 10 % of today.
-- [ ] **Benign replay:** the ~22k live events in `dist\Cerberus\siem_logs.db` run through the new rules produce only a handful of alerts, each reviewed and either justified or fixed with an exclusion.
-- [ ] App and exe start cleanly; no SQL or file I/O on the GUI thread (`CERBERUS_DEBUG=1` run).
+- [-] Full suite green; 60k-event burst test within ± 10 % of today.
+- [x] **Benign replay:** the ~22k live events in `dist\Cerberus\siem_logs.db` run through the new rules produce only a handful of alerts, each reviewed and either justified or fixed with an exclusion.
+- [x] App and exe start cleanly; no SQL or file I/O on the GUI thread (`CERBERUS_DEBUG=1` run).
 
 **Manual verification**
-- [ ] Non-admin: a harmless download-cradle string in PowerShell (`IEX` on a local string, no network) → T1059.001 alert; `Invoke-WebRequest` to a local file URL → T1105; a `.lnk` copied into the user Startup folder → T1547.001 (then deleted).
-- [ ] Admin: spraying 5 fake usernames via `net use` to localhost → T1110.003; `schtasks /create` of a harmless task → T1053.005 if auditing allows, otherwise the rule shows as blind; the task is deleted afterwards.
+- [x] Non-admin: a harmless download-cradle string in PowerShell (`IEX` on a local string, no network) → T1059.001 alert; `Invoke-WebRequest` to a local file URL → T1105; a `.lnk` copied into the user Startup folder → T1547.001 (then deleted).
+- [x] Admin: spraying 5 fake usernames via `net use` to localhost → T1110.003; `schtasks /create` of a harmless task → T1053.005 if auditing allows, otherwise the rule shows as blind; the task is deleted afterwards.
 
-**Results:** *(filled in when Phase 1 is done: tests, timings, files changed, notes)*
+**Results (2026-12-29, uncommitted working copy on top of `ab8efc0`):**
+
+*Tests.* 191 tests in 47 classes, all passing (`python -m tests.run_parallel`, 51 s wall); baseline was 146. New: `test_phase1_core.py` (migration, foreign keys, normalized schema, catalogue, scoring), `test_sigma_rules.py` (modifiers, conditions, invalid rules, built-in rules, rules without a `cerberus:` block), `test_mitre_rules.py` (16 rules × positive/benign fixtures, escalation sync, severity/score invariant, attack chain). Fixtures in `tests/fixtures/attacks/<rule_id>/` are generated by `python -m tests.attack_fixtures`.
+
+*Files.* 23 modified (+1,240 / −100), 10 new paths (~3,750 lines): `src/core/mitre.py`, `src/core/data/` (ATT&CK catalogue + 10 built-in Sigma rules), `src/engines/scoring.py`, `src/engines/sigma_rules.py`, `src/engines/telemetry.py`, tests and fixtures. `packaging/cerberus.spec` bundles `src/core/data`.
+
+*Detections now active.* Brute force, password spraying, valid account after an attack, privileged logon from a new source, encoded PowerShell, temp-folder executables, YARA/hash hits, and 10 Sigma rules (download cradle, Office spawning a shell, scheduled task 4698 / `schtasks /create`, crontab change, Run key via `reg` / PowerShell, Startup-folder file, download via command line, PowerShell file download).
+
+*Migration on a copy of the real DB* (300 MB, 156,780 logs, 83 alerts): 10.8 s, `.v1.bak` backup created, `integrity_check` ok, all 83 alerts tagged (140 `alert_mitre` rows) and scored, no alert whose band disagrees with its severity. Second start: no-op (0.01 s).
+
+*Benign replay* (150,695 live events, ~9 days, re-parsed with the new parsers; far more than the ~22k estimated): 0 parse errors, 0 rules auto-disabled, engine 78k–180k events/s. First pass gave 41 alerts, 33 of them PowerShell's own `__PSScriptPolicyTest_*` probe files in Temp → excluded via `temp_drops.exclude_names`. After that: 8 alerts, all justified (4 real `-EncodedCommand` automation, 3 own brute-force test bursts, 1 temp executable). **The new rules produced no false positives.**
+
+*Telemetry on this machine (non-admin):* Security log unreadable, no Sysmon, command-line auditing off, Script Block Logging on, file monitor on → Settings shows "Detections: 6 active · 10 blind (needs Linux syslog / Security log / command-line auditing or Sysmon)".
+
+*UI* (offscreen screenshots, `CERBERUS_DEBUG=1`): Investigation shows the MITRE ATT&CK panel (technique, tactic chips, description, mitigation, score chip) and the score breakdown, including the attack-chain line, for new alerts and for a backfilled alert; dashboard has the 5th "Other ATT&CK Detections" bar; category tooltips list techniques; no requirement codes on any screen (old rows are stripped at display time). No GUI-thread DB access was raised during the run.
+
+*Performance.* The 60k-event burst test couldn't be certified to ±10 %: interleaved runs on this machine varied 20.6–26.4 s (baseline) vs 24.5–29.6 s (new); per-part minimum-of-3 benchmarks show insert 18.1/24.8 s vs 21.1/25.7 s and parsing within noise. No clear regression, but this needs a quieter machine to confirm.
+
+*Deviations from the plan.*
+- **Privileged-target uplift:** a HIGH alert against Administrator / root now scores ≥ 90 → CRITICAL straight away. 4 existing tests used `Administrator` and were moved to a normal user; the demo seed now has 4 active CRITICAL alerts. Confirm this is wanted, or lower `scoring.weights.privileged_target`.
+- "Unknown technique" check: malformed tags (`attack.t12`) are rejected; well-formed IDs not in the bundled catalogue load and show the ID without a name, so public rules aren't refused over catalogue gaps.
+- Added `temp_drops.exclude_names` (default `__PSScriptPolicyTest_*`) after the replay.
+- `alerts.rule_ref` is kept in the DB for compatibility but no longer shown anywhere.
+- Logon events fill `file_path` with the logon process (e.g. `lsass.exe`), as the schema maps the process image; this enables "Scan Referenced File" on such rows.
+
+*Exe.* Built into a scratch folder (`dist\Cerberus` untouched); started with `CERBERUS_DEBUG=1` on a fresh DB: migrations v1→v2, seed, 6 collectors, clean shutdown, 0 parse errors; catalogue and 10 Sigma rules present in the bundle.
+
+*Manual verification (2026-12-29).* The user ran the non-admin and Administrator scenarios and the Security-log collector check; all worked as expected, which also covers the Security-log rules on live data. The privileged-target uplift is kept as designed.
+
+*Not verified yet.* Burst timing (see Performance above).
 
 ---
 

@@ -1,0 +1,61 @@
+{
+  "rule_id": "BRUTE_FORCE_01",
+  "expect": {
+    "rule_id": "BRUTE_FORCE_01",
+    "count": 0
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 4625,
+      "data": {
+        "TargetUserName": "j.doe",
+        "IpAddress": "10.0.0.50",
+        "LogonType": "3",
+        "SubStatus": "0xc000006a",
+        "ProcessId": "0x2a4",
+        "ProcessName": "C:\\Windows\\System32\\lsass.exe"
+      }
+    },
+    {
+      "kind": "windows",
+      "t": 30,
+      "event_id": 4625,
+      "data": {
+        "TargetUserName": "j.doe",
+        "IpAddress": "10.0.0.50",
+        "LogonType": "3",
+        "SubStatus": "0xc000006a",
+        "ProcessId": "0x2a4",
+        "ProcessName": "C:\\Windows\\System32\\lsass.exe"
+      }
+    },
+    {
+      "kind": "windows",
+      "t": 60,
+      "event_id": 4625,
+      "data": {
+        "TargetUserName": "j.doe",
+        "IpAddress": "10.0.0.50",
+        "LogonType": "3",
+        "SubStatus": "0xc000006a",
+        "ProcessId": "0x2a4",
+        "ProcessName": "C:\\Windows\\System32\\lsass.exe"
+      }
+    },
+    {
+      "kind": "windows",
+      "t": 90,
+      "event_id": 4625,
+      "data": {
+        "TargetUserName": "j.doe",
+        "IpAddress": "10.0.0.50",
+        "LogonType": "3",
+        "SubStatus": "0xc000006a",
+        "ProcessId": "0x2a4",
+        "ProcessName": "C:\\Windows\\System32\\lsass.exe"
+      }
+    }
+  ]
+}

@@ -6,7 +6,9 @@ threads as plain dictionaries via ``to_dict()``.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Any
 
@@ -54,6 +56,12 @@ ALERT_CATEGORIES: tuple[str, ...] = (
     "Malware (YARA)",
     "Malware (Hash)",
     "Auth Anomaly",
+    "Credential Access",
+    "Persistence",
+    "Execution",
+    "Initial Access",
+    "Command and Control",
+    "Custom Detection",
     "Manual / Other",
 )
 
@@ -65,7 +73,24 @@ DASHBOARD_CATEGORY_GROUPS: dict[str, tuple[str, ...]] = {
     "Encoded Commands": ("Encoded Command",),
     "Suspicious Temp Downloads": ("Temp Executable",),
     "YARA / Hash Malware Hits": ("Malware (YARA)", "Malware (Hash)"),
+    "Other ATT&CK Detections": ("Credential Access", "Persistence", "Execution", "Initial Access",
+                                "Command and Control", "Custom Detection"),
 }
+
+INGEST_SOURCES: tuple[str, ...] = ("local_os", "offline_import", "remote_agent")
+
+# Normalized "source" values (FR-06 schema) by os_source / channel.
+_NORMALIZED_SOURCE = {"Windows": "windows_event", "Linux": "linux_syslog"}
+
+
+_REQ_CODE_RE = re.compile(r"\s*\((?:FR|NFR|ASR|US(?:-[A-Z]+)?)-\d+[A-Za-z]?\)")
+
+
+def strip_requirement_codes(text: str | None) -> str:
+    """Display helper: drop requirement codes such as ``(FR-06)`` that older rows still carry."""
+    if not text:
+        return text or ""
+    return _REQ_CODE_RE.sub("", text)
 
 
 class _Serializable:
@@ -93,6 +118,10 @@ class LogEvent(_Serializable):
     rule_match: str | None = None
     origin: str = "live"
     ingested_at: float | None = None
+    ingest_source: str = "local_os"
+    dst_ip: str | None = None
+    pid: int | None = None
+    command_line: str | None = None
     id: int | None = None
 
     def raw_json(self) -> Any:
@@ -100,6 +129,43 @@ class LogEvent(_Serializable):
             return json.loads(self.raw)
         except (TypeError, ValueError):
             return self.raw
+
+    def to_normalized_dict(self) -> dict[str, Any]:
+        """The normalized event schema (FR-06). Missing fields are ``None``; never raises."""
+        if self.channel == "watchdog":
+            source = "file_monitor"
+        else:
+            source = _NORMALIZED_SOURCE.get(self.os_source, "windows_event")
+        try:
+            ts_iso = datetime.fromtimestamp(float(self.ts), tz=timezone.utc).isoformat().replace("+00:00", "Z")
+        except (TypeError, ValueError, OverflowError, OSError):
+            ts_iso = None
+        ip = self.source_ip if self.source_ip and self.source_ip not in ("Local", "-") else None
+        return {
+            "timestamp": ts_iso,
+            "ingest_source": self.ingest_source or "local_os",
+            "source": source,
+            "event_id": self.event_id,
+            "severity": self.severity,
+            "src_ip": ip,
+            "dst_ip": self.dst_ip or None,
+            "pid": self.pid,
+            "user": self.username or None,
+            "file_path": self.file_path or None,
+            "command_line": self.command_line or None,
+            "raw": self.raw,
+        }
+
+    def to_normalized_json(self) -> str:
+        return json.dumps(self.to_normalized_dict(), ensure_ascii=False)
+
+
+@dataclass(slots=True)
+class MitreTag(_Serializable):
+    """One ATT&CK technique on an alert, under one tactic (FR-12)."""
+    tactic: str          # 'credential-access', 'execution', …
+    technique_id: str    # 'T1110.001'
+    primary: bool = False
 
 
 @dataclass(slots=True)
@@ -124,11 +190,20 @@ class SecurityAlert(_Serializable):
     scan_id: int | None = None
     dedup_key: str | None = None
     origin: str = "live"
+    severity_score: int | None = None
     id: int | None = None
+    mitre: list[MitreTag] = field(default_factory=list)
 
     @property
     def display_id(self) -> str:
         return format_alert_id(self.id, self.status)
+
+    @property
+    def primary_mitre(self) -> MitreTag | None:
+        for t in self.mitre:
+            if t.primary:
+                return t
+        return self.mitre[0] if self.mitre else None
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)

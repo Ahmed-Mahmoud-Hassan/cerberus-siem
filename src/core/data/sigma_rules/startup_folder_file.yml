@@ -1,0 +1,31 @@
+title: File Created in Startup Folder
+id: 3c6e8a0b-4d2f-4b7c-a1e3-9f0b2c4d6e08
+status: stable
+description: A file was placed in a Startup folder, so it runs when the user logs on.
+author: Cerberus SIEM
+level: high
+tags:
+  - attack.persistence
+  - attack.t1547.001
+logsource:
+  product: windows
+  category: file_event
+detection:
+  selection:
+    TargetFilename|contains: '\Start Menu\Programs\Startup\'
+  desktop_ini:
+    TargetFilename|endswith: '\desktop.ini'
+  condition: selection and not desktop_ini
+falsepositives:
+  - Applications that add their own Startup shortcut during installation
+cerberus:
+  rule_id: SIGMA_STARTUP_FILE_01
+  dedup:
+    key: '{rule_id}|{host}|{file_path}'
+    cooldown_seconds: 300
+  summary: 'New Startup-folder file on {host}: {file_path}'
+  guidance:
+    what: Anything in a Startup folder runs at logon, so a new file there is a persistence attempt unless an installer put it there.
+    steps:
+      - Check what the file (or shortcut target) runs.
+      - Scan it with the File Scanner; delete it if it is not expected.

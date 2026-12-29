@@ -13,6 +13,7 @@ dist/
 siem_logs.db
 siem_logs.db-wal
 siem_logs.db-shm
+siem_logs.db.v*.bak
 *.db-journal
 logs/
 exports/

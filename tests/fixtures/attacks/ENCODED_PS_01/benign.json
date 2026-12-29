@@ -1,0 +1,21 @@
+{
+  "rule_id": "ENCODED_PS_01",
+  "expect": {
+    "rule_id": "ENCODED_PS_01",
+    "count": 0
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 4688,
+      "data": {
+        "SubjectUserName": "j.doe",
+        "NewProcessId": "0x1f4c",
+        "NewProcessName": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "CommandLine": "powershell.exe -NoProfile -Command \"Get-Date\"",
+        "ParentProcessName": "C:\\Windows\\explorer.exe"
+      }
+    }
+  ]
+}

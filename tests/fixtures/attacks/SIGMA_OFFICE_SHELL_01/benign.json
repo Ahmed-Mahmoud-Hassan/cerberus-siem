@@ -1,0 +1,23 @@
+{
+  "rule_id": "SIGMA_OFFICE_SHELL_01",
+  "expect": {
+    "rule_id": "SIGMA_OFFICE_SHELL_01",
+    "count": 0
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 1,
+      "channel": "Microsoft-Windows-Sysmon/Operational",
+      "level": 4,
+      "data": {
+        "ProcessId": "4243",
+        "Image": "C:\\Windows\\System32\\cmd.exe",
+        "CommandLine": "cmd.exe /c dir",
+        "ParentImage": "C:\\Windows\\explorer.exe",
+        "User": "LAB\\j.doe"
+      }
+    }
+  ]
+}

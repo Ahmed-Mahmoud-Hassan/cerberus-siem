@@ -9,7 +9,7 @@ from typing import Any
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPersistentModelIndex, Qt
 from PySide6.QtGui import QColor, QFont
 
-from src.core.models import format_alert_id
+from src.core.models import format_alert_id, strip_requirement_codes
 from src.ui.theme import PALETTE, font_family
 
 COLUMNS = ("ID", "SEVERITY", "THREAT CATEGORY", "TRIGGER SUMMARY", "SOURCE", "STATUS", "DETECTED AT", "ACTION")
@@ -32,6 +32,23 @@ def looks_like_command(text: str) -> bool:
 def format_detected(ts: float) -> str:
     return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
 
+
+
+def mitre_tooltip(a: dict[str, Any]) -> str | None:
+    """Primary ATT&CK technique of an alert row (``SecurityAlert.to_dict()``), for the category cell."""
+    tags = a.get("mitre") or []
+    if not tags:
+        return None
+    primary = next((t for t in tags if t.get("primary")), tags[0])
+    try:
+        from src.core import mitre
+        name = mitre.name(primary["technique_id"])
+        tactic = mitre.tactic_name(primary["tactic"])
+    except Exception:  # catalogue problems never break the table
+        name, tactic = primary["technique_id"], primary["tactic"]
+    extra = len({t["technique_id"] for t in tags}) - 1
+    more = f" (+{extra} more)" if extra > 0 else ""
+    return f"MITRE ATT&CK {primary['technique_id']} — {name}\nTactic: {tactic}{more}"
 
 class AlertTableModel(QAbstractTableModel):
     def __init__(self, parent: Any = None) -> None:
@@ -78,7 +95,7 @@ class AlertTableModel(QAbstractTableModel):
             if col == COL_CAT:
                 return a["category"]
             if col == COL_SUMMARY:
-                return a["summary"]
+                return strip_requirement_codes(a["summary"])
             if col == COL_SOURCE:
                 return a["source"]
             if col == COL_STATUS:
@@ -89,9 +106,12 @@ class AlertTableModel(QAbstractTableModel):
                 return ACTION_LABELS.get(a["status"], "Open Case")
         elif role == Qt.ItemDataRole.ToolTipRole:
             if col == COL_SUMMARY:
-                return f"{a['title']}\n{a['summary']}"
+                return f"{a['title']}\n{strip_requirement_codes(a['summary'])}"
             if col == COL_ID:
-                return f"Alert #{a['id']} · {a['rule_id']} ({a['rule_ref']})"
+                score = f" · score {a['severity_score']}" if a.get("severity_score") is not None else ""
+                return f"Alert #{a['id']} · {a['rule_id']}{score}"
+            if col == COL_CAT:
+                return mitre_tooltip(a)
         elif role == Qt.ItemDataRole.FontRole:
             if col == COL_ID:
                 return self._mono_id
@@ -232,15 +252,17 @@ class FeedTableModel(QAbstractTableModel):
             if col == F_OS:
                 return os_source_detail(a)
             if col == F_SUMMARY:
-                s, ref = a["summary"], a["rule_ref"]
-                return s if s.rstrip().endswith(f"({ref})") else f"{s} ({ref})"
+                return strip_requirement_codes(a["summary"])
             if col == F_STATUS:
                 return a["status"]
             if col == F_ACTION:
                 return "Inspect File" if a.get("file_path") and a["status"] != "Resolved" else "Investigate"
         elif role == Qt.ItemDataRole.ToolTipRole:
             if col == F_SUMMARY:
-                return f"{format_alert_id(a['id'], a['status'])} · {a['title']}\n{a['summary']}"
+                return (f"{format_alert_id(a['id'], a['status'])} · {a['title']}\n"
+                        f"{strip_requirement_codes(a['summary'])}")
+            if col == F_CAT:
+                return mitre_tooltip(a)
             if col == F_TIME:
                 return format_detected(a["created_at"])
         elif role == Qt.ItemDataRole.FontRole:

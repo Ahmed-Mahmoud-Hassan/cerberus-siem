@@ -1,0 +1,32 @@
+title: File Download from PowerShell
+id: 0a2c4e6b-8d1f-4c3a-9e5b-7d9f1a3c5e10
+status: stable
+description: A PowerShell script block downloads a file to disk (Invoke-WebRequest -OutFile, WebClient.DownloadFile, Start-BitsTransfer).
+author: Cerberus SIEM
+level: medium
+tags:
+  - attack.command_and_control
+  - attack.t1105
+logsource:
+  product: windows
+  category: ps_script
+detection:
+  web_request:
+    ScriptBlockText|re|i: '\b(invoke-webrequest|iwr|wget|curl|invoke-restmethod|irm)\b'
+  outfile:
+    ScriptBlockText|re|i: '\s-(outfile|o)\b'
+  download_file:
+    ScriptBlockText|contains:
+      - '.DownloadFile('
+      - 'Start-BitsTransfer'
+  condition: (web_request and outfile) or download_file
+falsepositives:
+  - Scripts that download updates or installers
+cerberus:
+  rule_id: SIGMA_PS_DOWNLOAD_01
+  summary: 'PowerShell downloaded a file on {host}{by_user}'
+  guidance:
+    what: PowerShell saved a file from the network to disk.
+    steps:
+      - Find the URL and output path in the script block.
+      - Scan the downloaded file; block the source if it is not trusted.

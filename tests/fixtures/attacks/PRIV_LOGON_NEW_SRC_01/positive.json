@@ -1,0 +1,59 @@
+{
+  "rule_id": "PRIV_LOGON_NEW_SRC_01",
+  "expect": {
+    "rule_id": "PRIV_LOGON_NEW_SRC_01",
+    "count": 1,
+    "severity": "MEDIUM",
+    "techniques": [
+      "T1078"
+    ]
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 4624,
+      "data": {
+        "TargetUserName": "j.admin",
+        "IpAddress": "10.0.0.80",
+        "LogonType": "3",
+        "TargetLogonId": "0x111",
+        "ProcessId": "0x0",
+        "ProcessName": "-"
+      }
+    },
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 4672,
+      "data": {
+        "SubjectUserName": "j.admin",
+        "SubjectLogonId": "0x111",
+        "PrivilegeList": "SeDebugPrivilege"
+      }
+    },
+    {
+      "kind": "windows",
+      "t": 90000,
+      "event_id": 4672,
+      "data": {
+        "SubjectUserName": "j.admin",
+        "SubjectLogonId": "0x222",
+        "PrivilegeList": "SeDebugPrivilege"
+      }
+    },
+    {
+      "kind": "windows",
+      "t": 90000,
+      "event_id": 4624,
+      "data": {
+        "TargetUserName": "j.admin",
+        "IpAddress": "10.0.0.81",
+        "LogonType": "3",
+        "TargetLogonId": "0x222",
+        "ProcessId": "0x0",
+        "ProcessName": "-"
+      }
+    }
+  ]
+}

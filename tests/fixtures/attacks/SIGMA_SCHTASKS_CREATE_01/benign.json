@@ -1,0 +1,21 @@
+{
+  "rule_id": "SIGMA_SCHTASKS_CREATE_01",
+  "expect": {
+    "rule_id": "SIGMA_SCHTASKS_CREATE_01",
+    "count": 0
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 4688,
+      "data": {
+        "SubjectUserName": "j.doe",
+        "NewProcessId": "0x1f4c",
+        "NewProcessName": "C:\\Windows\\System32\\schtasks.exe",
+        "CommandLine": "schtasks /query /tn CerberusFixture",
+        "ParentProcessName": "C:\\Windows\\explorer.exe"
+      }
+    }
+  ]
+}

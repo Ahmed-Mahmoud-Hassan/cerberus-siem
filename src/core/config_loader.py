@@ -55,6 +55,21 @@ DEFAULT_THRESHOLDS: dict[str, Any] = {
         "risky_extensions": [".exe", ".dll", ".scr", ".ps1", ".bat", ".cmd", ".vbs", ".js", ".hta",
                              ".msi", ".jar", ".xlsm", ".docm"],
         "auto_scan": True,
+        # PowerShell writes and deletes __PSScriptPolicyTest_*.ps1 in %TEMP% on every start.
+        "exclude_names": ["__PSScriptPolicyTest_*"],
+    },
+    "password_spraying": {"enabled": True, "distinct_users": 5, "window_seconds": 600, "cooldown_seconds": 600},
+    "valid_accounts": {"enabled": True, "sequence_window_seconds": 600, "baseline_learning_hours": 24},
+    "persistence": {
+        "enabled": True,
+        "watch_paths": ["%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup",
+                        "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\StartUp"],
+    },
+    "sigma": {"enabled": True},
+    "scoring": {
+        "privileged_target": 10, "public_source_ip": 10, "attack_chain": 15, "critical_keyword": 10,
+        "chain_window_seconds": 3600,
+        "privileged_users": ["administrator", "admin", "root", "domain admins", "enterprise admins"],
     },
     "scanner": {"max_batch_files": 50, "max_file_size_mb": 128, "preview_bytes": 16},
     "retention": {"disk_cleanup_percent": 80, "target_fill_ratio": 0.90, "manual_purge_batch": 25_000,
@@ -78,6 +93,16 @@ _NUMERIC_LIMITS: dict[tuple[str, str], tuple[type, float, float]] = {
     ("brute_force", "critical_count"): (int, 1, 1000),
     ("brute_force", "cooldown_seconds"): (int, 0, 86_400),
     ("encoded_command", "min_b64_length"): (int, 4, 4096),
+    ("password_spraying", "distinct_users"): (int, 2, 1000),
+    ("password_spraying", "window_seconds"): (int, 30, 86_400),
+    ("password_spraying", "cooldown_seconds"): (int, 0, 86_400),
+    ("valid_accounts", "sequence_window_seconds"): (int, 30, 86_400),
+    ("valid_accounts", "baseline_learning_hours"): (int, 0, 24 * 30),
+    ("scoring", "privileged_target"): (int, 0, 50),
+    ("scoring", "public_source_ip"): (int, 0, 50),
+    ("scoring", "attack_chain"): (int, 0, 50),
+    ("scoring", "critical_keyword"): (int, 0, 50),
+    ("scoring", "chain_window_seconds"): (int, 60, 86_400),
     ("scanner", "max_batch_files"): (int, 1, 500),
     ("scanner", "max_file_size_mb"): (int, 1, 2048),
     ("scanner", "preview_bytes"): (int, 4, 256),
@@ -169,6 +194,10 @@ def validate_thresholds(cfg: dict[str, Any]) -> dict[str, Any]:
         return [x.strip() for x in val]
 
     cfg["temp_drops"]["watch_paths"] = _str_list("temp_drops", "watch_paths", allow_empty=True)
+    cfg["persistence"]["watch_paths"] = _str_list("persistence", "watch_paths", allow_empty=True)
+    cfg["temp_drops"]["exclude_names"] = _str_list("temp_drops", "exclude_names", allow_empty=True)
+    cfg["scoring"]["privileged_users"] = [u.lower() for u in _str_list("scoring", "privileged_users",
+                                                                        allow_empty=True)]
     exts = _str_list("temp_drops", "risky_extensions")
     if not all(e.startswith(".") for e in exts):
         raise ConfigError("temp_drops.risky_extensions", "extensions must start with '.'")
@@ -181,7 +210,8 @@ def validate_thresholds(cfg: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(ids, list) or not all(isinstance(i, int) and not isinstance(i, bool) for i in ids):
         raise ConfigError("brute_force.windows_event_ids", "expected a list of integers")
     for section, key in (("app", "seed_demo_data"), ("encoded_command", "enabled"),
-                         ("temp_drops", "enabled"), ("temp_drops", "auto_scan")):
+                         ("temp_drops", "enabled"), ("temp_drops", "auto_scan"), ("password_spraying", "enabled"),
+                         ("valid_accounts", "enabled"), ("persistence", "enabled"), ("sigma", "enabled")):
         if not isinstance(cfg[section].get(key), bool):
             raise ConfigError(f"{section}.{key}", "expected true/false")
     return cfg

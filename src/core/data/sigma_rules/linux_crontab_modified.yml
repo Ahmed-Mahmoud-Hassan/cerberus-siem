@@ -1,0 +1,29 @@
+title: Crontab Replaced or Edited
+id: 7a1e3c5b-9d2f-4e6a-8c0b-1d3e5f7a9b05
+status: stable
+description: A user's crontab was replaced or edited (crontab REPLACE / BEGIN EDIT in syslog).
+author: Cerberus SIEM
+level: medium
+tags:
+  - attack.persistence
+  - attack.t1053.003
+logsource:
+  product: linux
+  service: cron
+detection:
+  program:
+    event_id: crontab
+  keywords:
+    - 'REPLACE ('
+    - 'BEGIN EDIT ('
+  condition: program and keywords
+falsepositives:
+  - Administrators editing cron jobs
+cerberus:
+  rule_id: SIGMA_CRONTAB_01
+  summary: 'Crontab changed on {host}{by_user}'
+  guidance:
+    what: A crontab change can schedule a program to run repeatedly, a common way to persist on Linux.
+    steps:
+      - Run 'crontab -l -u <user>' on the host and review the new entries.
+      - Remove entries nobody can explain.

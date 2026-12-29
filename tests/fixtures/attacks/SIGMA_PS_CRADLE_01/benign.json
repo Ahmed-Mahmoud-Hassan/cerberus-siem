@@ -1,0 +1,22 @@
+{
+  "rule_id": "SIGMA_PS_CRADLE_01",
+  "expect": {
+    "rule_id": "SIGMA_PS_CRADLE_01",
+    "count": 0
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 4104,
+      "channel": "Microsoft-Windows-PowerShell/Operational",
+      "level": 5,
+      "data": {
+        "MessageNumber": "1",
+        "MessageTotal": "1",
+        "ScriptBlockText": "$r = Invoke-WebRequest -Uri http://intranet/status -UseBasicParsing; Write-Host 'complex check' $r.StatusCode",
+        "ScriptBlockId": "6e2a5a0c-1111-4a2b-9c3d-0123456789ab"
+      }
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "rule_id": "TEMP_EXEC_01",
+  "expect": {
+    "rule_id": "TEMP_EXEC_01",
+    "count": 0
+  },
+  "events": [
+    {
+      "kind": "file",
+      "t": 0,
+      "path": "C:\\Temp\\notes.txt"
+    }
+  ]
+}

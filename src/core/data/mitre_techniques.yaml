@@ -1,0 +1,136 @@
+# MITRE ATT&CK technique catalogue used by Cerberus SIEM (FR-12).
+#
+# Source: MITRE ATT&CK Enterprise matrix, v17 (April 2025). Technique IDs, names and
+# tactic assignments are copied from https://attack.mitre.org/ ; descriptions and
+# mitigation hints are short summaries written for analysts.
+#
+# Bundled with the app (not copied into config/), so fixes reach existing installs.
+# Only techniques that a built-in detection can produce are listed; Sigma rules that
+# tag a technique missing here still load, and the UI shows the bare ID.
+attack_version: "17"
+
+tactics:
+  initial-access: Initial Access
+  execution: Execution
+  persistence: Persistence
+  privilege-escalation: Privilege Escalation
+  defense-evasion: Defense Evasion
+  credential-access: Credential Access
+  discovery: Discovery
+  lateral-movement: Lateral Movement
+  collection: Collection
+  command-and-control: Command and Control
+  exfiltration: Exfiltration
+  impact: Impact
+
+techniques:
+  T1110:
+    name: Brute Force
+    tactics: [credential-access]
+    description: Repeated guessing of credentials to gain access to accounts.
+    mitigation: Enforce account lockout, MFA and strong password policy; block the source.
+
+  T1110.001:
+    name: Password Guessing
+    parent: T1110
+    tactics: [credential-access]
+    description: Many passwords tried against one account in a short time.
+    mitigation: Lock the account after repeated failures; check whether any attempt later succeeded.
+
+  T1110.003:
+    name: Password Spraying
+    parent: T1110
+    tactics: [credential-access]
+    description: One or a few common passwords tried against many accounts from the same source.
+    mitigation: Block the source address; review every targeted account for a later successful logon.
+
+  T1059:
+    name: Command and Scripting Interpreter
+    tactics: [execution]
+    description: Abuse of command and script interpreters to run commands, scripts or binaries.
+    mitigation: Restrict interpreters with application control; enable script logging.
+
+  T1059.001:
+    name: PowerShell
+    parent: T1059
+    tactics: [execution]
+    description: PowerShell used to run commands, download payloads or execute code in memory.
+    mitigation: Enable Script Block Logging and Constrained Language Mode; restrict who can run PowerShell.
+
+  T1059.003:
+    name: Windows Command Shell
+    parent: T1059
+    tactics: [execution]
+    description: cmd.exe used to run commands or batch scripts.
+    mitigation: Restrict cmd.exe for users who don't need it; review the parent process.
+
+  T1027:
+    name: Obfuscated Files or Information
+    tactics: [defense-evasion]
+    description: Encoding or obfuscation (for example Base64 command lines) used to hide intent.
+    mitigation: Decode the content and review it; alert on encoded command-line switches.
+
+  T1053:
+    name: Scheduled Task/Job
+    tactics: [execution, persistence, privilege-escalation]
+    description: Task scheduling used to run code at startup, on a schedule or as another account.
+    mitigation: Audit task creation; restrict who can create tasks that run as SYSTEM.
+
+  T1053.003:
+    name: Cron
+    parent: T1053
+    tactics: [execution, persistence, privilege-escalation]
+    description: A crontab entry added or changed to run code on a schedule.
+    mitigation: Review the crontab change; restrict crontab with cron.allow.
+
+  T1053.005:
+    name: Scheduled Task
+    parent: T1053
+    tactics: [execution, persistence, privilege-escalation]
+    description: A Windows scheduled task created to run a program or script.
+    mitigation: Inspect the task's action and author; delete unexpected tasks.
+
+  T1547:
+    name: Boot or Logon Autostart Execution
+    tactics: [persistence, privilege-escalation]
+    description: A program configured to start automatically at boot or user logon.
+    mitigation: Review autostart locations; remove entries that aren't expected.
+
+  T1547.001:
+    name: Registry Run Keys / Startup Folder
+    parent: T1547
+    tactics: [persistence, privilege-escalation]
+    description: A Run/RunOnce registry value or a Startup-folder file added so a program runs at logon.
+    mitigation: Check the referenced program; remove the entry and scan the file.
+
+  T1078:
+    name: Valid Accounts
+    tactics: [defense-evasion, persistence, privilege-escalation, initial-access]
+    description: Legitimate credentials used by an adversary to log on.
+    mitigation: Confirm the logon with the account owner; reset the password and review its sessions.
+
+  T1078.003:
+    name: Local Accounts
+    parent: T1078
+    tactics: [defense-evasion, persistence, privilege-escalation, initial-access]
+    description: A local (non-domain) account used to log on.
+    mitigation: Disable unused local accounts; use unique local administrator passwords (LAPS).
+
+  T1105:
+    name: Ingress Tool Transfer
+    tactics: [command-and-control]
+    description: Tools or payloads copied onto the host from outside, for example by a download command.
+    mitigation: Scan the downloaded file; block the download source.
+
+  T1204:
+    name: User Execution
+    tactics: [execution]
+    description: A user opening or running something that executes adversary code.
+    mitigation: User awareness; block risky file types from mail and the web.
+
+  T1204.002:
+    name: Malicious File
+    parent: T1204
+    tactics: [execution]
+    description: A malicious file run by the user (executable, script or macro document).
+    mitigation: Quarantine the file and check where it came from.

@@ -43,6 +43,13 @@ ICONS_DIR: Path = ASSETS_DIR / "icons"
 LOGO_PATH: Path = ASSETS_DIR / "cerberus_logo.svg"
 QSS_PATH: Path = UI_DIR / "theme.qss"
 
+# Bundled, read-only detection content (shipped inside the exe, never copied to config/).
+DATA_DIR: Path = RES_ROOT / "src" / "core" / "data"
+MITRE_CATALOGUE_PATH: Path = DATA_DIR / "mitre_techniques.yaml"
+BUILTIN_SIGMA_DIR: Path = DATA_DIR / "sigma_rules"
+# Analyst-supplied Sigma rules (Phase 2 adds import/management UI).
+CUSTOM_SIGMA_DIR: Path = CONFIG_DIR / "sigma_rules" / "custom"
+
 
 def _install_default_config() -> None:
     """Packaged build only: copy bundled default config files that are missing next to the exe."""

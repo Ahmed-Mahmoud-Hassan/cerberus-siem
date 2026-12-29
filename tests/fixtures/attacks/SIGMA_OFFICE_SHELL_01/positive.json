@@ -1,0 +1,28 @@
+{
+  "rule_id": "SIGMA_OFFICE_SHELL_01",
+  "expect": {
+    "rule_id": "SIGMA_OFFICE_SHELL_01",
+    "count": 1,
+    "severity": "HIGH",
+    "techniques": [
+      "T1059",
+      "T1204.002"
+    ]
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 1,
+      "channel": "Microsoft-Windows-Sysmon/Operational",
+      "level": 4,
+      "data": {
+        "ProcessId": "4242",
+        "Image": "C:\\Windows\\System32\\cmd.exe",
+        "CommandLine": "cmd.exe /c whoami",
+        "ParentImage": "C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE",
+        "User": "LAB\\j.doe"
+      }
+    }
+  ]
+}

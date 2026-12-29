@@ -1,0 +1,45 @@
+title: File Download with a Built-in Tool
+id: 5e8a0c2d-6f4b-4d9e-b3a5-0c1d2e3f4a09
+status: stable
+description: A built-in Windows tool (certutil, bitsadmin, curl, PowerShell) was used on the command line to download a file.
+author: Cerberus SIEM
+level: high
+tags:
+  - attack.command_and_control
+  - attack.t1105
+logsource:
+  product: windows
+  category: process_creation
+detection:
+  certutil:
+    Image|endswith: '\certutil.exe'
+    CommandLine|windash|contains:
+      - '-urlcache'
+      - '-verifyctl'
+  bitsadmin:
+    Image|endswith: '\bitsadmin.exe'
+    CommandLine|windash|contains: '-transfer'
+  curl:
+    Image|endswith: '\curl.exe'
+    CommandLine|contains:
+      - ' -o '
+      - ' -O'
+      - ' --output'
+      - ' --remote-name'
+  ps_download:
+    CommandLine|contains:
+      - 'Invoke-WebRequest'
+      - 'iwr '
+      - 'DownloadFile('
+      - 'Start-BitsTransfer'
+  condition: certutil or bitsadmin or curl or ps_download
+falsepositives:
+  - Administrators downloading tools on purpose
+cerberus:
+  rule_id: SIGMA_DOWNLOAD_CMD_01
+  summary: 'Download command on {host}{by_user}: {command_line}'
+  guidance:
+    what: A built-in tool fetched a file from the network, a common way to bring attack tools onto a host.
+    steps:
+      - Find the URL and the output file in the command line.
+      - Scan the downloaded file; block the source if it is not trusted.

@@ -1,0 +1,92 @@
+{
+  "rule_id": "VALID_ACCOUNT_SEQ_01",
+  "expect": {
+    "rule_id": "VALID_ACCOUNT_SEQ_01",
+    "count": 1,
+    "severity": "HIGH",
+    "techniques": [
+      "T1078",
+      "T1110"
+    ]
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 4625,
+      "data": {
+        "TargetUserName": "j.doe",
+        "IpAddress": "10.0.0.70",
+        "LogonType": "3",
+        "SubStatus": "0xc000006a",
+        "ProcessId": "0x2a4",
+        "ProcessName": "C:\\Windows\\System32\\lsass.exe"
+      }
+    },
+    {
+      "kind": "windows",
+      "t": 4,
+      "event_id": 4625,
+      "data": {
+        "TargetUserName": "j.doe",
+        "IpAddress": "10.0.0.70",
+        "LogonType": "3",
+        "SubStatus": "0xc000006a",
+        "ProcessId": "0x2a4",
+        "ProcessName": "C:\\Windows\\System32\\lsass.exe"
+      }
+    },
+    {
+      "kind": "windows",
+      "t": 8,
+      "event_id": 4625,
+      "data": {
+        "TargetUserName": "j.doe",
+        "IpAddress": "10.0.0.70",
+        "LogonType": "3",
+        "SubStatus": "0xc000006a",
+        "ProcessId": "0x2a4",
+        "ProcessName": "C:\\Windows\\System32\\lsass.exe"
+      }
+    },
+    {
+      "kind": "windows",
+      "t": 12,
+      "event_id": 4625,
+      "data": {
+        "TargetUserName": "j.doe",
+        "IpAddress": "10.0.0.70",
+        "LogonType": "3",
+        "SubStatus": "0xc000006a",
+        "ProcessId": "0x2a4",
+        "ProcessName": "C:\\Windows\\System32\\lsass.exe"
+      }
+    },
+    {
+      "kind": "windows",
+      "t": 16,
+      "event_id": 4625,
+      "data": {
+        "TargetUserName": "j.doe",
+        "IpAddress": "10.0.0.70",
+        "LogonType": "3",
+        "SubStatus": "0xc000006a",
+        "ProcessId": "0x2a4",
+        "ProcessName": "C:\\Windows\\System32\\lsass.exe"
+      }
+    },
+    {
+      "kind": "windows",
+      "t": 80,
+      "event_id": 4624,
+      "data": {
+        "TargetUserName": "j.doe",
+        "IpAddress": "10.0.0.70",
+        "LogonType": "3",
+        "TargetLogonId": "0x51",
+        "ProcessId": "0x0",
+        "ProcessName": "-"
+      }
+    }
+  ]
+}

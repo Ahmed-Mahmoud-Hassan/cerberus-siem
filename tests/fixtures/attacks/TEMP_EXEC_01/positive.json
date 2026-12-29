@@ -1,0 +1,19 @@
+{
+  "rule_id": "TEMP_EXEC_01",
+  "expect": {
+    "rule_id": "TEMP_EXEC_01",
+    "count": 1,
+    "severity": "MEDIUM",
+    "techniques": [
+      "T1105",
+      "T1204.002"
+    ]
+  },
+  "events": [
+    {
+      "kind": "file",
+      "t": 0,
+      "path": "C:\\Temp\\setup_fixture.exe"
+    }
+  ]
+}

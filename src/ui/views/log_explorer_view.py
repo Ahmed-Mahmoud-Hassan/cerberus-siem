@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 
 from src.core.alert_controller import AlertIncidentController
 from src.core.event_bus import bus
-from src.core.models import LogEvent, LogPage, LogQuery
+from src.core.models import LogEvent, LogPage, LogQuery, strip_requirement_codes
 from src.ui.dialogs.custom_range_dialog import CustomRangeDialog
 from src.ui.models.log_table_model import (
     COL_CAT, COL_OS, COL_SEV, COL_TS, LOG_ID_ROLE, SEVERITY_ROLE, LogTableModel, format_ts, row_from_event,
@@ -792,7 +792,7 @@ class LogExplorerView(QWidget):
         self.f_user.value.set_link(user_link)
         self.f_user.value.setToolTip("Filter logs by this user" if user_link else "")
         if ev.rule_match:
-            self.f_rule.set(ev.rule_match, "value-critical" if ev.severity in ("CRITICAL", "HIGH") else "value-accent")
+            self.f_rule.set(strip_requirement_codes(ev.rule_match), "value-critical" if ev.severity in ("CRITICAL", "HIGH") else "value-accent")
         else:
             self.f_rule.set("—", "value-muted")
         self.f_proc.set(ev.process or "—", "value-mono" if ev.process else "value-muted")

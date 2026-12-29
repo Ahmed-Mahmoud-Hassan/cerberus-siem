@@ -20,7 +20,7 @@ from typing import Any
 
 from fpdf import FPDF
 
-from src.core.models import LogEvent, Note, ScanResult, SecurityAlert
+from src.core.models import LogEvent, Note, ScanResult, SecurityAlert, strip_requirement_codes
 
 REPORT_VERSION = 1
 
@@ -333,12 +333,14 @@ class _ScanReportPDF(FPDF):
 
 # ---------------------------------------------------------------------------------- alerts queue (Pass 4, FR-20)
 ALERT_CSV_FIELDS = ("display_id", "id", "severity", "category", "title", "summary", "source", "status",
-                    "host", "source_ip", "username", "file_path", "rule_id", "rule_ref", "assignee",
-                    "created_at_iso", "resolved_at_iso")
+                    "host", "source_ip", "username", "file_path", "rule_id", "severity_score", "mitre_techniques",
+                    "assignee", "created_at_iso", "resolved_at_iso")
 
 
 def _alert_row(a: SecurityAlert) -> dict[str, Any]:
     d = a.to_dict()
+    d["summary"] = strip_requirement_codes(a.summary)
+    d["mitre_techniques"] = ";".join(dict.fromkeys(t.technique_id for t in a.mitre))
     d["created_at_iso"] = _iso(a.created_at)
     d["resolved_at_iso"] = _iso(a.resolved_at) if a.resolved_at else ""
     return d
@@ -406,7 +408,8 @@ class _AlertsPDF(_ScanReportPDF):
             self.set_text_color(*_TEXT_DARK)
             self.set_font("Helvetica", "", 8)
             self.cell(cols[2][1], 8, pdf_safe(a.category))
-            summary = a.summary if len(a.summary) <= 95 else a.summary[:92] + "..."
+            text = strip_requirement_codes(a.summary)
+            summary = text if len(text) <= 95 else text[:92] + "..."
             self.cell(cols[3][1], 8, pdf_safe(summary))
             self.cell(cols[4][1], 8, pdf_safe(a.source))
             self.cell(cols[5][1], 8, pdf_safe("New Alert" if a.status == "Open" else a.status))
@@ -493,13 +496,19 @@ class _CasePDF(_ScanReportPDF):
         self._kv("Detected", _iso(a.created_at))
         if a.resolved_at:
             self._kv("Resolved", _iso(a.resolved_at))
-        self._kv("Rule", f"{a.rule_id} ({a.rule_ref})", mono=True)
+        self._kv("Rule", a.rule_id, mono=True)
+        if a.severity_score is not None:
+            self._kv("Severity Score", f"{a.severity_score} / 100")
+        if a.mitre:
+            from src.core import mitre as _mitre
+            self._kv("MITRE ATT&CK", "; ".join(
+                f"{tid} {_mitre.name(tid)}" for tid in dict.fromkeys(t.technique_id for t in a.mitre)))
         self._kv("Category", a.category)
         self._kv("Source", a.source)
         for key, val in (("Host", a.host), ("Source IP", a.source_ip), ("User", a.username), ("File", a.file_path)):
             if val:
                 self._kv(key, val, mono=key in ("Source IP", "File"))
-        self._kv("Trigger", a.summary)
+        self._kv("Trigger", strip_requirement_codes(a.summary))
         if self.scan is not None:
             self._section("Target Artifact & YARA Evidence")
             s = self.scan
@@ -520,7 +529,7 @@ class _CasePDF(_ScanReportPDF):
             self._kv("purged", f"log #{lid} purged by retention")
         self._section(f"Investigation Notes Timeline ({len(self.notes)})")
         for n in sorted(self.notes, key=lambda n: (n.created_at, n.id or 0)):
-            self._kv(time.strftime("%m-%d %H:%M:%S", time.localtime(n.created_at)), f"[{n.author_role}] {n.body}")
+            self._kv(time.strftime("%m-%d %H:%M:%S", time.localtime(n.created_at)), f"[{n.author_role}] {strip_requirement_codes(n.body)}")
         self._section("Raw Evidence Payload")
         self.set_font("Courier", "", 7.5)
         self.set_text_color(51, 65, 85)

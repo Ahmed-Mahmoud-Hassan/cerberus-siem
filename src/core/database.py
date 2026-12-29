@@ -24,7 +24,8 @@ from typing import Any
 
 from src.core import paths
 from src.core.models import (
-    AlertFilter, AuditEntry, Kpis, LogEvent, LogPage, LogQuery, Note, RuleFileInfo, ScanResult, SecurityAlert,
+    AlertFilter, AuditEntry, Kpis, LogEvent, LogPage, LogQuery, MitreTag, Note, RuleFileInfo, ScanResult,
+    SecurityAlert,
     TrendSeries, YaraMatch,
 )
 
@@ -190,17 +191,67 @@ CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit_log
 BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
 """
 
-MIGRATIONS: list[str] = [_MIGRATION_V1]
+_MIGRATION_V2 = """
+-- FR-06: normalized fields as real columns (constant defaults: no table rewrite)
+ALTER TABLE logs ADD COLUMN ingest_source TEXT NOT NULL DEFAULT 'local_os'
+  CHECK (ingest_source IN ('local_os','offline_import','remote_agent'));
+ALTER TABLE logs ADD COLUMN dst_ip       TEXT;
+ALTER TABLE logs ADD COLUMN pid          INTEGER;
+ALTER TABLE logs ADD COLUMN command_line TEXT;
+
+-- FR-12 / scoring
+ALTER TABLE alerts ADD COLUMN severity_score INTEGER;
+
+CREATE TABLE alert_mitre (
+  alert_id     INTEGER NOT NULL REFERENCES alerts(id) ON DELETE CASCADE,
+  tactic       TEXT    NOT NULL,
+  technique_id TEXT    NOT NULL,
+  is_primary   INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (alert_id, tactic, technique_id)
+);
+CREATE INDEX ix_alert_mitre_tech   ON alert_mitre(technique_id);
+CREATE INDEX ix_alert_mitre_tactic ON alert_mitre(tactic);
+
+CREATE TABLE logon_baseline (
+  host TEXT NOT NULL, username TEXT NOT NULL, source_ip TEXT NOT NULL, logon_type TEXT NOT NULL,
+  first_seen REAL NOT NULL, last_seen REAL NOT NULL, count INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (host, username, source_ip, logon_type)
+);
+
+CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+-- Backfill: scores from severity, ATT&CK tags from the rule that raised each alert.
+UPDATE alerts SET severity_score = CASE severity
+  WHEN 'CRITICAL' THEN 95 WHEN 'HIGH' THEN 80 WHEN 'MEDIUM' THEN 55 ELSE 30 END;
+INSERT OR IGNORE INTO alert_mitre(alert_id, tactic, technique_id, is_primary)
+  SELECT id, 'credential-access', 'T1110.001', 1 FROM alerts WHERE rule_id = 'BRUTE_FORCE_01';
+INSERT OR IGNORE INTO alert_mitre(alert_id, tactic, technique_id, is_primary)
+  SELECT id, 'credential-access', 'T1110', 1 FROM alerts WHERE rule_id = 'AUTH_ANOMALY_01';
+INSERT OR IGNORE INTO alert_mitre(alert_id, tactic, technique_id, is_primary)
+  SELECT id, 'execution', 'T1059.001', 1 FROM alerts WHERE rule_id = 'ENCODED_PS_01';
+INSERT OR IGNORE INTO alert_mitre(alert_id, tactic, technique_id, is_primary)
+  SELECT id, 'defense-evasion', 'T1027', 0 FROM alerts WHERE rule_id = 'ENCODED_PS_01';
+INSERT OR IGNORE INTO alert_mitre(alert_id, tactic, technique_id, is_primary)
+  SELECT id, 'command-and-control', 'T1105', 1 FROM alerts WHERE rule_id = 'TEMP_EXEC_01';
+INSERT OR IGNORE INTO alert_mitre(alert_id, tactic, technique_id, is_primary)
+  SELECT id, 'execution', 'T1204.002', 0 FROM alerts WHERE rule_id = 'TEMP_EXEC_01';
+INSERT OR IGNORE INTO alert_mitre(alert_id, tactic, technique_id, is_primary)
+  SELECT id, 'execution', 'T1204.002', 1 FROM alerts
+  WHERE rule_id = 'HASH_MATCH_01' OR substr(rule_id, 1, 5) = 'YARA_';
+"""
+
+MIGRATIONS: list[str] = [_MIGRATION_V1, _MIGRATION_V2]
+
 
 _LOG_COLUMNS = (
     "ts", "ingested_at", "severity", "os_source", "channel", "event_id", "event_label",
     "category", "host", "host_os", "source_ip", "username", "process", "file_path",
-    "summary", "raw", "rule_match", "origin",
+    "summary", "raw", "rule_match", "origin", "ingest_source", "dst_ip", "pid", "command_line",
 )
 _ALERT_COLUMNS = (
     "created_at", "updated_at", "severity", "category", "rule_id", "rule_ref", "title",
     "summary", "source", "host", "source_ip", "username", "file_path", "status", "assignee",
-    "resolved_at", "evidence_json", "scan_id", "dedup_key", "origin",
+    "resolved_at", "evidence_json", "scan_id", "dedup_key", "origin", "severity_score",
 )
 
 
@@ -297,10 +348,12 @@ class Database:
     def schema_version(self) -> int:
         return int(self._conn().execute("PRAGMA user_version").fetchone()[0])
 
-    def migrate(self) -> int:
+    def migrate(self, backup: bool = True) -> int:
         conn = self._conn()
         with self._write_lock:
             current = self.schema_version()
+            if backup and 0 < current < len(MIGRATIONS):
+                self._backup_before_migration(current)
             for version, script in enumerate(MIGRATIONS[current:], start=current + 1):
                 log.info("Applying database migration v%d", version)
                 try:
@@ -314,6 +367,21 @@ class Database:
             # FTS5 tuning (persistent, idempotent): merge segments less eagerly while ingesting.
             conn.execute("INSERT INTO logs_fts(logs_fts, rank) VALUES('automerge', 16)")
         return self.schema_version()
+
+    def _backup_before_migration(self, version: int) -> Path | None:
+        """Copy the live DB to ``<db>.v<N>.bak`` with the SQLite backup API before upgrading it."""
+        dest = Path(f"{self.path}.v{version}.bak")
+        try:
+            target = sqlite3.connect(str(dest))
+            try:
+                self._conn().backup(target)
+            finally:
+                target.close()
+            log.info("Database backed up to %s before migrating from v%d", dest, version)
+            return dest
+        except sqlite3.Error:
+            log.exception("pre-migration backup failed; continuing with the migration")
+            return None
 
     def quick_check(self) -> str:
         return str(self._conn().execute("PRAGMA quick_check").fetchone()[0])
@@ -511,6 +579,7 @@ class Database:
         with self.transaction() as conn:
             cur = conn.execute(sql, tuple(getattr(alert, c) for c in _ALERT_COLUMNS))
             alert.id = int(cur.lastrowid)
+            _write_mitre(conn, alert.id, alert.mitre)
         return alert.id
 
     def create_alert_bundle(self, alert: SecurityAlert, log_ids: Iterable[int] = (),
@@ -533,6 +602,7 @@ class Database:
         with self.transaction() as conn:
             cur = conn.execute(sql, tuple(getattr(alert, c) for c in _ALERT_COLUMNS))
             alert.id = int(cur.lastrowid)
+            _write_mitre(conn, alert.id, alert.mitre)
             links = [(alert.id, int(lid)) for lid in log_ids]
             if links:
                 conn.executemany("INSERT OR IGNORE INTO alert_log_links(alert_id, log_id) VALUES (?, ?)", links)
@@ -596,7 +666,7 @@ class Database:
         rows = self._conn().execute(
             f"SELECT * FROM alerts {where} ORDER BY created_at DESC, id DESC LIMIT ?", [*params, f.limit]
         ).fetchall()
-        return [_row_to_alert(r) for r in rows]
+        return self._attach_mitre([_row_to_alert(r) for r in rows])
 
     def alert_status_counts(self, f: AlertFilter) -> dict[str, int]:
         """Lifecycle tab badges: counts per status under the *non-status* filters."""
@@ -631,10 +701,107 @@ class Database:
                                id=int(cur.lastrowid))
         return old, status, created
 
-    def update_alert_severity(self, alert_id: int, severity: str, summary: str | None = None) -> None:
+    def update_alert_escalation(self, alert_id: int, severity: str, severity_score: int, evidence_json: str,
+                                summary: str | None = None) -> None:
+        """Severity, score and score breakdown change together, in one UPDATE (score↔severity invariant).
+
+        There is deliberately no method that changes severity alone; build the values with
+        ``src.engines.scoring.apply_escalation``.
+        """
         with self.transaction() as conn:
-            conn.execute("UPDATE alerts SET severity = ?, summary = COALESCE(?, summary), updated_at = ? "
-                         "WHERE id = ?", (severity, summary, time.time(), alert_id))
+            cur = conn.execute(
+                "UPDATE alerts SET severity = ?, severity_score = ?, evidence_json = ?, "
+                "summary = COALESCE(?, summary), updated_at = ? WHERE id = ?",
+                (severity, int(severity_score), evidence_json, summary, time.time(), alert_id))
+            if cur.rowcount == 0:
+                raise LookupError(f"Alert #{alert_id} does not exist")
+
+    # ------------------------------------------------------------------ ATT&CK tags (FR-12)
+    def set_alert_mitre(self, alert_id: int, tags: Iterable[MitreTag]) -> None:
+        with self.transaction() as conn:
+            conn.execute("DELETE FROM alert_mitre WHERE alert_id = ?", (alert_id,))
+            _write_mitre(conn, alert_id, list(tags))
+
+    def get_alert_mitre(self, alert_id: int) -> list[MitreTag]:
+        rows = self._conn().execute(
+            "SELECT tactic, technique_id, is_primary FROM alert_mitre WHERE alert_id = ? "
+            "ORDER BY is_primary DESC, technique_id", (alert_id,)).fetchall()
+        return [MitreTag(tactic=r[0], technique_id=r[1], primary=bool(r[2])) for r in rows]
+
+    def _attach_mitre(self, alerts: list[SecurityAlert]) -> list[SecurityAlert]:
+        by_id = {a.id: a for a in alerts if a.id is not None}
+        ids = list(by_id)
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            marks = ",".join("?" * len(chunk))
+            for r in self._conn().execute(
+                    f"SELECT alert_id, tactic, technique_id, is_primary FROM alert_mitre "
+                    f"WHERE alert_id IN ({marks}) ORDER BY is_primary DESC, technique_id", chunk):
+                by_id[r[0]].mitre.append(MitreTag(tactic=r[1], technique_id=r[2], primary=bool(r[3])))
+        return alerts
+
+    def alerts_by_technique(self, since: float | None = None) -> dict[str, int]:
+        """Alert counts per ATT&CK technique (optionally since a timestamp)."""
+        sql = ("SELECT m.technique_id, count(DISTINCT m.alert_id) FROM alert_mitre m "
+               "JOIN alerts a ON a.id = m.alert_id")
+        params: list[Any] = []
+        if since is not None:
+            sql += " WHERE a.created_at >= ?"
+            params.append(since)
+        sql += " GROUP BY m.technique_id"
+        return {r[0]: int(r[1]) for r in self._conn().execute(sql, params)}
+
+    def host_tactics_since(self, host: str | None, since: float, exclude_alert_id: int | None = None) -> set[str]:
+        """Distinct ATT&CK tactics already alerted on a host since ``since`` (attack-chain scoring)."""
+        if not host:
+            return set()
+        rows = self._conn().execute(
+            "SELECT DISTINCT m.tactic FROM alert_mitre m JOIN alerts a ON a.id = m.alert_id "
+            "WHERE a.host = ? AND a.created_at >= ? AND a.id != ?",
+            (host, since, exclude_alert_id if exclude_alert_id is not None else -1)).fetchall()
+        return {r[0] for r in rows}
+
+    def recent_alerts_for_ip(self, rule_ids: Iterable[str], source_ip: str, since: float) -> list[SecurityAlert]:
+        ids = list(rule_ids)
+        if not ids or not source_ip:
+            return []
+        marks = ",".join("?" * len(ids))
+        rows = self._conn().execute(
+            f"SELECT * FROM alerts WHERE rule_id IN ({marks}) AND source_ip = ? AND created_at >= ? "
+            "ORDER BY created_at DESC LIMIT 20", [*ids, source_ip, since]).fetchall()
+        return [_row_to_alert(r) for r in rows]
+
+    # ------------------------------------------------------------------ logon baseline (T1078)
+    def baseline_seen(self, host: str, username: str, source_ip: str, logon_type: str) -> bool:
+        row = self._conn().execute(
+            "SELECT 1 FROM logon_baseline WHERE host = ? AND username = ? AND source_ip = ? AND logon_type = ?",
+            (host, username, source_ip, logon_type)).fetchone()
+        return row is not None
+
+    def baseline_first_seen_for_host(self, host: str) -> float | None:
+        row = self._conn().execute("SELECT min(first_seen) FROM logon_baseline WHERE host = ?", (host,)).fetchone()
+        return float(row[0]) if row and row[0] is not None else None
+
+    def baseline_touch(self, host: str, username: str, source_ip: str, logon_type: str,
+                       ts: float | None = None) -> None:
+        ts = ts if ts is not None else time.time()
+        with self.transaction() as conn:
+            conn.execute(
+                """INSERT INTO logon_baseline(host, username, source_ip, logon_type, first_seen, last_seen, count)
+                   VALUES (?, ?, ?, ?, ?, ?, 1)
+                   ON CONFLICT(host, username, source_ip, logon_type) DO UPDATE SET
+                     last_seen = max(last_seen, excluded.last_seen), count = count + 1""",
+                (host, username, source_ip, logon_type, ts, ts))
+
+    # ------------------------------------------------------------------ app settings
+    def get_setting(self, key: str, default: str | None = None) -> str | None:
+        row = self._conn().execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self.transaction() as conn:
+            conn.execute("INSERT INTO app_settings(key, value) VALUES (?, ?) "
+                         "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
 
     def delete_alert(self, alert_id: int) -> int:
         """Delete an alert; notes and evidence links cascade. Returns the number of notes removed."""
@@ -667,7 +834,7 @@ class Database:
         rows = self._conn().execute(
             "SELECT * FROM alerts WHERE status != 'Resolved' ORDER BY created_at DESC, id DESC LIMIT ?",
             (limit,)).fetchall()
-        return [_row_to_alert(r) for r in rows]
+        return self._attach_mitre([_row_to_alert(r) for r in rows])
 
     # ------------------------------------------------------------------ dashboard (Pass 5, FR-15/16)
     def kpis(self, now: float | None = None) -> Kpis:
@@ -723,7 +890,7 @@ class Database:
         else:
             rows = self._conn().execute("SELECT * FROM alerts ORDER BY created_at DESC, id DESC LIMIT ?",
                                         (limit,)).fetchall()
-        return [_row_to_alert(r) for r in rows]
+        return self._attach_mitre([_row_to_alert(r) for r in rows])
 
     # ------------------------------------------------------------------ retention (Pass 5, ASR-06)
     def count_logs_by_severity(self) -> dict[str, int]:
@@ -824,7 +991,11 @@ class Database:
 
     def get_alert(self, alert_id: int) -> SecurityAlert | None:
         row = self._conn().execute("SELECT * FROM alerts WHERE id = ?", (alert_id,)).fetchone()
-        return _row_to_alert(row) if row else None
+        if not row:
+            return None
+        alert = _row_to_alert(row)
+        alert.mitre = self.get_alert_mitre(alert.id)
+        return alert
 
     def add_note(self, alert_id: int, author_role: str, body: str, created_at: float | None = None) -> Note:
         note = Note(alert_id=alert_id, author_role=author_role, body=body,
@@ -976,12 +1147,20 @@ def _row_to_log(r: sqlite3.Row) -> LogEvent:
         event_label=r["event_label"], category=r["category"], host=r["host"], host_os=r["host_os"],
         source_ip=r["source_ip"], username=r["username"], process=r["process"],
         file_path=r["file_path"], summary=r["summary"], raw=r["raw"], rule_match=r["rule_match"],
-        origin=r["origin"],
+        origin=r["origin"], ingest_source=r["ingest_source"], dst_ip=r["dst_ip"], pid=r["pid"],
+        command_line=r["command_line"],
     )
 
 
 def _row_to_alert(r: sqlite3.Row) -> SecurityAlert:
     return SecurityAlert(**{k: r[k] for k in ("id", *_ALERT_COLUMNS)})
+
+
+def _write_mitre(conn: sqlite3.Connection, alert_id: int, tags: list[MitreTag]) -> None:
+    if tags:
+        conn.executemany(
+            "INSERT OR IGNORE INTO alert_mitre(alert_id, tactic, technique_id, is_primary) VALUES (?, ?, ?, ?)",
+            [(alert_id, t.tactic, t.technique_id, 1 if t.primary else 0) for t in tags])
 
 
 def _row_to_scan(r: sqlite3.Row) -> ScanResult:

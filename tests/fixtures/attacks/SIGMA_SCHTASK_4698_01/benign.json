@@ -1,0 +1,19 @@
+{
+  "rule_id": "SIGMA_SCHTASK_4698_01",
+  "expect": {
+    "rule_id": "SIGMA_SCHTASK_4698_01",
+    "count": 0
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 4698,
+      "data": {
+        "SubjectUserName": "j.doe",
+        "TaskName": "\\Microsoft\\Windows\\UpdateOrchestrator\\Reboot",
+        "TaskContent": "<?xml version='1.0' encoding='UTF-16'?><Task><Actions Context='Author'><Exec><Command>C:\\Windows\\system32\\MusNotification.exe</Command></Exec></Actions></Task>"
+      }
+    }
+  ]
+}

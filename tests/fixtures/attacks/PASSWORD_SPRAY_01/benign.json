@@ -1,0 +1,74 @@
+{
+  "rule_id": "PASSWORD_SPRAY_01",
+  "expect": {
+    "rule_id": "PASSWORD_SPRAY_01",
+    "count": 0
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 4625,
+      "data": {
+        "TargetUserName": "j.doe",
+        "IpAddress": "10.0.0.61",
+        "LogonType": "3",
+        "SubStatus": "0xc000006a",
+        "ProcessId": "0x2a4",
+        "ProcessName": "C:\\Windows\\System32\\lsass.exe"
+      }
+    },
+    {
+      "kind": "windows",
+      "t": 30,
+      "event_id": 4625,
+      "data": {
+        "TargetUserName": "m.chen",
+        "IpAddress": "10.0.0.62",
+        "LogonType": "3",
+        "SubStatus": "0xc000006a",
+        "ProcessId": "0x2a4",
+        "ProcessName": "C:\\Windows\\System32\\lsass.exe"
+      }
+    },
+    {
+      "kind": "windows",
+      "t": 60,
+      "event_id": 4625,
+      "data": {
+        "TargetUserName": "a.hassan",
+        "IpAddress": "10.0.0.63",
+        "LogonType": "3",
+        "SubStatus": "0xc000006a",
+        "ProcessId": "0x2a4",
+        "ProcessName": "C:\\Windows\\System32\\lsass.exe"
+      }
+    },
+    {
+      "kind": "windows",
+      "t": 90,
+      "event_id": 4625,
+      "data": {
+        "TargetUserName": "svc_backup",
+        "IpAddress": "10.0.0.64",
+        "LogonType": "3",
+        "SubStatus": "0xc000006a",
+        "ProcessId": "0x2a4",
+        "ProcessName": "C:\\Windows\\System32\\lsass.exe"
+      }
+    },
+    {
+      "kind": "windows",
+      "t": 120,
+      "event_id": 4625,
+      "data": {
+        "TargetUserName": "y.rabie",
+        "IpAddress": "10.0.0.65",
+        "LogonType": "3",
+        "SubStatus": "0xc000006a",
+        "ProcessId": "0x2a4",
+        "ProcessName": "C:\\Windows\\System32\\lsass.exe"
+      }
+    }
+  ]
+}

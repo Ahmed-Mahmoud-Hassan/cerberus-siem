@@ -44,7 +44,7 @@ TIME_RANGES: list[tuple[str, int, int]] = [
 DEFAULT_RANGE = 2
 FEED_LIMIT = 10
 FEED_FILTERS = [("All", None), ("Critical", "CRITICAL"), ("High", "HIGH"), ("Medium", "MEDIUM"), ("Low", "LOW")]
-CATEGORY_TONES = ("CRITICAL", "HIGH", "", "LOW")   # red / amber / blue / muted bars, in §0.4 order
+CATEGORY_TONES = ("CRITICAL", "HIGH", "", "LOW", "")   # red / amber / blue / muted / blue, in §0.4 order
 SHORT_CATEGORY = {"Brute-Force Login": "Brute-Force", "Encoded Command": "Encoded Cmd", "Temp Executable": "Temp Exec",
                   "Malware (YARA)": "YARA", "Malware (Hash)": "Hash", "Auth Anomaly": "Auth", "Manual / Other": "Manual"}
 
@@ -721,17 +721,20 @@ class DashboardView(QWidget):
         self.chart.set_series(series.bucket_starts, series.logs, series.alerts, series.alerts_by_category, b, fmt)
 
     def _on_cats(self, counts: dict[str, int]) -> None:
+        self._cat_counts = dict(counts)
         values = [sum(counts.get(c, 0) for c in cats) for cats in DASHBOARD_CATEGORY_GROUPS.values()]
         top = max(values) if values else 0
         for row, n in zip(self.cat_rows, values):
             row.set_value(n, top)
         total = sum(counts.values())
-        self.cat_sub.setText(f"{total:,} detection{'s' if total != 1 else ''} across core rules · "
+        self.cat_sub.setText(f"{total:,} detection{'s' if total != 1 else ''} across detection rules · "
                              f"{TIME_RANGES[self.range_combo.currentIndex()][0].lower()}")
 
     def _open_category(self, group: str) -> None:
         cats = DASHBOARD_CATEGORY_GROUPS[group]
-        self.request_alerts.emit({"category": cats[0], "time": "all"})
+        counts = getattr(self, "_cat_counts", {})
+        best = max(cats, key=lambda c: counts.get(c, 0))   # busiest category of the group (5th bar has several)
+        self.request_alerts.emit({"category": best, "time": "all"})
 
     @Slot(object)
     def _on_rules(self, summary: dict[str, Any]) -> None:
@@ -744,7 +747,7 @@ class DashboardView(QWidget):
             self.rules_state.setText("All Rules Active")
             set_prop(self.rules_state, "role", "rules-ok")
             self.rules_state.setToolTip(f"{summary.get('yara_rules', 0)} YARA rules · "
-                                        f"{summary.get('hash_count', 0):,} hashes · 3 detection rules")
+                                        f"{summary.get('hash_count', 0):,} hashes")
 
     # ------------------------------------------------------------------ feed
     def _on_feed(self, alerts: list[Any]) -> None:

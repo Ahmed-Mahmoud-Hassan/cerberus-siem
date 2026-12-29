@@ -23,7 +23,9 @@ from PySide6.QtWidgets import (
 from src.core import paths
 from src.core.alert_controller import AlertIncidentController
 from src.core.event_bus import bus
-from src.core.models import LogEvent, SecurityAlert, format_alert_id
+from src.core import mitre
+from src.core.models import LogEvent, SecurityAlert, format_alert_id, strip_requirement_codes
+from src.engines.scoring import breakdown_of
 from src.core.report_exporter import export_case, format_size
 from src.ui.dialogs.confirm_dialog import ask_delete, ask_resolve
 from src.ui.theme import PALETTE
@@ -108,7 +110,8 @@ class NoteCard(QFrame):
         ts.setToolTip(_fmt(note["created_at"]))
         head.addWidget(ts)
         lay.addLayout(head)
-        body = _wrap(label(note["body"], "note-body" if analyst else "note-body-system"))
+        text = note["body"] if analyst else strip_requirement_codes(note["body"])
+        body = _wrap(label(text, "note-body" if analyst else "note-body-system"))
         body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         lay.addWidget(body)
 
@@ -276,6 +279,27 @@ class InvestigationView(QWidget):
         tl.addWidget(self.trigger)
         lay.addWidget(trig)
 
+        # -- MITRE ATT&CK mapping + severity score breakdown (FR-12)
+        self.mitre_box = QFrame()
+        self.mitre_box.setProperty("role", "inset-card")
+        mb = QVBoxLayout(self.mitre_box)
+        mb.setContentsMargins(14, 12, 14, 12)
+        mb.setSpacing(8)
+        mrow = QHBoxLayout()
+        mrow.addWidget(label("MITRE ATT&CK", "section-label"))
+        mrow.addStretch(1)
+        self.score_label = label("", "chip")
+        mrow.addWidget(self.score_label)
+        mb.addLayout(mrow)
+        self.mitre_rows = QVBoxLayout()
+        self.mitre_rows.setSpacing(10)
+        mb.addLayout(self.mitre_rows)
+        mb.addWidget(label("SEVERITY SCORE BREAKDOWN", "section-label"))
+        self.score_breakdown = _wrap(label("", "mono-muted"))
+        self.score_breakdown.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        mb.addWidget(self.score_breakdown)
+        lay.addWidget(self.mitre_box)
+
         # -- log-evidence variant (5A)
         self.logs_box = QWidget()
         ll = QVBoxLayout(self.logs_box)
@@ -426,16 +450,64 @@ class InvestigationView(QWidget):
         self.banner_badge.set_severity(a.severity)
         self.banner_title.setText(a.title)
         set_prop(self.banner_title, "severity", a.severity)
-        meta = [f"Detected: {_fmt(a.created_at)}", f"Rule: {a.rule_id} ({a.rule_ref})",
+        meta = [f"Detected: {_fmt(a.created_at)}", f"Rule: {a.rule_id}",
                 f"Source: {SOURCE_NAMES.get(a.source, a.source)}"]
+        if a.severity_score is not None:
+            meta.append(f"Score: {a.severity_score}/100")
         if a.host:
             meta.append(f"Host: {a.host}")
         if a.assignee:
             meta.append(f"Assignee: {a.assignee}")
         self.banner_meta.setText("     ".join(meta))
-        self.trigger.setText(breakable(a.summary))
+        self.trigger.setText(breakable(strip_requirement_codes(a.summary)))
+        self._render_mitre(a)
         self._render_evidence(case)
         self._render_notes(case["notes"], keep_scroll=same_case)
+
+    # ------------------------------------------------------------------ ATT&CK panel
+    def _render_mitre(self, a: SecurityAlert) -> None:
+        clear_layout(self.mitre_rows)
+        if a.severity_score is not None:
+            self.score_label.setText(f"Score {a.severity_score} / 100")
+            set_prop(self.score_label, "state", {"CRITICAL": "critical", "HIGH": "warning"}.get(a.severity, ""))
+            self.score_label.show()
+        else:
+            self.score_label.hide()
+        by_tech: dict[str, list[str]] = {}
+        primary_first: list[str] = []
+        for t in sorted(a.mitre, key=lambda t: not t.primary):
+            if t.technique_id not in by_tech:
+                by_tech[t.technique_id] = []
+                primary_first.append(t.technique_id)
+            by_tech[t.technique_id].append(t.tactic)
+        if not by_tech:
+            self.mitre_rows.addWidget(label("No ATT&CK technique is mapped to this alert.", "muted"))
+        for tid in primary_first:
+            row = QVBoxLayout()
+            row.setSpacing(4)
+            head = QHBoxLayout()
+            head.setSpacing(8)
+            head.addWidget(label(tid, "value-mono"))
+            head.addWidget(_wrap(label(mitre.name(tid), "value")), 1)
+            row.addLayout(head)
+            chips = QHBoxLayout()
+            chips.setSpacing(6)
+            for tac in by_tech[tid]:
+                chips.addWidget(label(mitre.tactic_name(tac), "chip"))
+            chips.addStretch(1)
+            row.addLayout(chips)
+            tech = mitre.technique(tid)
+            if tech is not None and tech.description:
+                desc = tech.description + (f"  Mitigation: {tech.mitigation}" if tech.mitigation else "")
+                row.addWidget(_wrap(label(desc, "muted")))
+            holder = QWidget()
+            holder.setLayout(row)
+            self.mitre_rows.addWidget(holder)
+        lines = breakdown_of(a)
+        if not lines and a.severity_score is not None:
+            lines = [f"base: {a.severity.lower()} alert from before scoring existed → {a.severity_score}",
+                     f"= {a.severity_score} ({a.severity})"]
+        self.score_breakdown.setText("\n".join(lines) if lines else "Not scored.")
 
     # ------------------------------------------------------------------ evidence
     def _render_evidence(self, case: dict[str, Any]) -> None:

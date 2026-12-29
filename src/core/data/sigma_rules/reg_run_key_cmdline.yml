@@ -1,0 +1,32 @@
+title: Registry Run Key Set from the Command Line
+id: 1e5b7d9f-2a4c-4e6b-8d0f-3a5c7e9b1d06
+status: stable
+description: reg.exe added a value under a Run or RunOnce key, so a program starts at every logon.
+author: Cerberus SIEM
+level: high
+tags:
+  - attack.persistence
+  - attack.t1547.001
+logsource:
+  product: windows
+  category: process_creation
+detection:
+  image:
+    Image|endswith: '\reg.exe'
+  add:
+    CommandLine|contains: ' add '
+  key:
+    CommandLine|contains:
+      - '\CurrentVersion\Run'
+      - '\CurrentVersion\Policies\Explorer\Run'
+  condition: image and add and key
+falsepositives:
+  - Software installers registering an autostart entry
+cerberus:
+  rule_id: SIGMA_RUNKEY_REG_01
+  summary: 'Run key written with reg.exe on {host}{by_user}: {command_line}'
+  guidance:
+    what: A Run/RunOnce value makes a program start automatically when the user logs on.
+    steps:
+      - Read the value name and data in the command line.
+      - Scan the program it points to; delete the value if it is not expected.
