@@ -240,13 +240,82 @@ INSERT OR IGNORE INTO alert_mitre(alert_id, tactic, technique_id, is_primary)
   WHERE rule_id = 'HASH_MATCH_01' OR substr(rule_id, 1, 5) = 'YARA_';
 """
 
-MIGRATIONS: list[str] = [_MIGRATION_V1, _MIGRATION_V2]
+_MIGRATION_V3 = """
+-- FR-31: detection rule inventory (Python + Sigma + correlations + rejected files), written by
+-- RuleRegistry.sync on a worker thread so the Rule Inspector never parses rule files itself.
+-- 'enabled' is the analyst's switch and survives reloads; 'state' is recomputed on every sync.
+CREATE TABLE detection_rules (
+  key           TEXT PRIMARY KEY,          -- rule_id, or 'file:<path>' for a rejected file
+  rule_id       TEXT,
+  kind          TEXT NOT NULL CHECK (kind IN ('python','sigma','correlation','file')),
+  title         TEXT NOT NULL,
+  state         TEXT NOT NULL CHECK (state IN ('Active','Blind','Disabled','Invalid','Unsupported')),
+  enabled       INTEGER NOT NULL DEFAULT 1,
+  builtin       INTEGER NOT NULL DEFAULT 1,
+  level         TEXT,
+  category      TEXT,
+  path          TEXT,
+  line          INTEGER,
+  error         TEXT,
+  detail        TEXT,                      -- why Blind / Disabled, building-block notes
+  mitre_json    TEXT NOT NULL DEFAULT '[]',
+  requires_json TEXT NOT NULL DEFAULT '[]',
+  info_json     TEXT NOT NULL DEFAULT '{}',
+  updated_at    REAL NOT NULL
+);
+CREATE INDEX ix_detection_rules_state ON detection_rules(state);
+"""
+
+_MIGRATION_V4 = """
+-- FR-04 offline import: one row per imported file; imported log rows point back at their job,
+-- so detection can replay them in time order and a cancelled import can be removed cleanly.
+CREATE TABLE import_jobs (
+  id           INTEGER PRIMARY KEY,
+  started_at   REAL NOT NULL,
+  finished_at  REAL,
+  path         TEXT NOT NULL,
+  file_name    TEXT NOT NULL,
+  sha256       TEXT NOT NULL,
+  size         INTEGER NOT NULL,
+  format       TEXT NOT NULL CHECK (format IN ('evtx','syslog','csv','json')),
+  status       TEXT NOT NULL CHECK (status IN ('running','done','cancelled','failed')),
+  detections   INTEGER NOT NULL DEFAULT 1,
+  processed    INTEGER NOT NULL DEFAULT 0,
+  imported     INTEGER NOT NULL DEFAULT 0,
+  skipped      INTEGER NOT NULL DEFAULT 0,
+  alerts       INTEGER NOT NULL DEFAULT 0,
+  first_ts     REAL,
+  last_ts      REAL,
+  error        TEXT,
+  actor        TEXT NOT NULL
+);
+CREATE INDEX ix_import_jobs_sha ON import_jobs(sha256);
+ALTER TABLE logs ADD COLUMN import_job INTEGER;
+CREATE INDEX ix_logs_import_job ON logs(import_job, ts, id) WHERE import_job IS NOT NULL;
+-- Log Explorer 'Ingest' filter (Live / Imported / Remote)
+CREATE INDEX ix_logs_ingest_ts ON logs(ingest_source, ts DESC);
+"""
+
+_MIGRATION_V5 = """
+-- FR-27 incident grouping: a case is its primary alert; other alerts link to it (one case each).
+-- Deleting the case's primary alert unlinks its members (they become standalone alerts again).
+CREATE TABLE incident_alerts (
+  incident_id INTEGER NOT NULL REFERENCES alerts(id) ON DELETE CASCADE,
+  alert_id    INTEGER NOT NULL UNIQUE REFERENCES alerts(id) ON DELETE CASCADE,
+  linked_at   REAL    NOT NULL,
+  linked_by   TEXT,
+  CHECK (incident_id != alert_id)
+);
+CREATE INDEX ix_incident_alerts_incident ON incident_alerts(incident_id);
+"""
+
+MIGRATIONS: list[str] = [_MIGRATION_V1, _MIGRATION_V2, _MIGRATION_V3, _MIGRATION_V4, _MIGRATION_V5]
 
 
 _LOG_COLUMNS = (
     "ts", "ingested_at", "severity", "os_source", "channel", "event_id", "event_label",
     "category", "host", "host_os", "source_ip", "username", "process", "file_path",
-    "summary", "raw", "rule_match", "origin", "ingest_source", "dst_ip", "pid", "command_line",
+    "summary", "raw", "rule_match", "origin", "ingest_source", "dst_ip", "pid", "command_line", "import_job",
 )
 _ALERT_COLUMNS = (
     "created_at", "updated_at", "severity", "category", "rule_id", "rule_ref", "title",
@@ -470,6 +539,69 @@ class Database:
         out.sort(key=lambda e: (e.ts, e.id or 0), reverse=True)
         return out
 
+    # ------------------------------------------------------------------ offline import jobs (FR-04)
+    _IMPORT_FIELDS = ("finished_at", "status", "processed", "imported", "skipped", "alerts", "first_ts",
+                      "last_ts", "error", "detections")
+
+    def create_import_job(self, path: str, file_name: str, sha256: str, size: int, fmt: str,
+                          detections: bool, actor: str) -> int:
+        with self.transaction() as conn:
+            return int(conn.execute(
+                "INSERT INTO import_jobs(started_at, path, file_name, sha256, size, format, status, detections, "
+                "actor) VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?)",
+                (time.time(), path, file_name, sha256, int(size), fmt, int(bool(detections)), actor)).lastrowid)
+
+    def update_import_job(self, job_id: int, **fields: Any) -> None:
+        bad = set(fields) - set(self._IMPORT_FIELDS)
+        if bad:
+            raise ValueError(f"unknown import_jobs field(s): {sorted(bad)}")
+        if not fields:
+            return
+        cols = ", ".join(f"{k} = ?" for k in fields)
+        with self.transaction() as conn:
+            conn.execute(f"UPDATE import_jobs SET {cols} WHERE id = ?", [*fields.values(), job_id])
+
+    def get_import_job(self, job_id: int) -> dict[str, Any] | None:
+        row = self._conn().execute("SELECT * FROM import_jobs WHERE id = ?", (job_id,)).fetchone()
+        return dict(row) if row else None
+
+    def find_imports_by_sha(self, sha256: str) -> list[dict[str, Any]]:
+        """Earlier completed imports of the same file content (re-import asks first)."""
+        rows = self._conn().execute(
+            "SELECT * FROM import_jobs WHERE sha256 = ? AND status = 'done' ORDER BY id DESC", (sha256,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def import_logs_page(self, job_id: int, after: tuple[float, int] | None, limit: int = 500) -> list[LogEvent]:
+        """Rows of one import in time order (detection replay), keyset-paged on (ts, id)."""
+        if after is None:
+            rows = self._conn().execute(
+                "SELECT * FROM logs WHERE import_job = ? ORDER BY ts, id LIMIT ?", (job_id, limit)).fetchall()
+        else:
+            rows = self._conn().execute(
+                "SELECT * FROM logs WHERE import_job = ? AND (ts, id) > (?, ?) ORDER BY ts, id LIMIT ?",
+                (job_id, after[0], after[1], limit)).fetchall()
+        return [_row_to_log(r) for r in rows]
+
+    def update_rule_matches(self, events: Iterable[LogEvent]) -> int:
+        rows = [(e.rule_match, e.severity, e.id) for e in events if e.id is not None and e.rule_match]
+        if not rows:
+            return 0
+        with self.transaction() as conn:
+            conn.executemany("UPDATE logs SET rule_match = ?, severity = ? WHERE id = ?", rows)
+        return len(rows)
+
+    def delete_import_logs(self, job_id: int, chunk: int = 5000) -> int:
+        """Remove the rows of an unfinished import (cancel / failure while reading)."""
+        total = 0
+        while True:
+            with self.transaction() as conn:
+                n = conn.execute(
+                    "DELETE FROM logs WHERE id IN (SELECT id FROM logs WHERE import_job = ? LIMIT ?)",
+                    (job_id, chunk)).rowcount
+            total += n
+            if n < chunk:
+                return total
+
     def set_rule_match(self, log_ids: Iterable[int], label: str, severity: str | None = None) -> int:
         """Detection back-annotation: tag rows with the rule that matched (optionally raising severity)."""
         ids = [int(i) for i in log_ids]
@@ -499,6 +631,9 @@ class Database:
         if q.os_source:
             clauses.append("os_source = ?")
             params.append(q.os_source)
+        if q.ingest_source:
+            clauses.append("ingest_source = ?")
+            params.append(q.ingest_source)
         if q.ts_from is not None:
             clauses.append("ts >= ?")
             params.append(q.ts_from)
@@ -645,6 +780,22 @@ class Database:
         if f.ts_to is not None:
             clauses.append("created_at <= ?")
             params.append(f.ts_to)
+        if f.tactic or f.technique:
+            sub = ["m.alert_id = alerts.id"]
+            if f.tactic:
+                sub.append("m.tactic = ?")
+                params.append(f.tactic)
+            if f.technique:
+                tech = f.technique.strip().upper()
+                if "." in tech:
+                    sub.append("m.technique_id = ?")
+                    params.append(tech)
+                else:                         # a parent technique also matches its sub-techniques
+                    # no LIKE: a '%' or '_' typed into the filter must not act as a wildcard
+                    sub.append("(m.technique_id = ? OR (instr(m.technique_id, '.') > 0 AND "
+                               "substr(m.technique_id, 1, instr(m.technique_id, '.') - 1) = ?))")
+                    params.extend([tech, tech])
+            clauses.append(f"EXISTS (SELECT 1 FROM alert_mitre m WHERE {' AND '.join(sub)})")
         kw = (f.keyword or "").strip()
         if kw:
             parts = ["title LIKE ? ESCAPE '\\'", "rule_id LIKE ? ESCAPE '\\'", "host LIKE ? ESCAPE '\\'",
@@ -666,7 +817,30 @@ class Database:
         rows = self._conn().execute(
             f"SELECT * FROM alerts {where} ORDER BY created_at DESC, id DESC LIMIT ?", [*params, f.limit]
         ).fetchall()
-        return self._attach_mitre([_row_to_alert(r) for r in rows])
+        return self._attach_incidents(self._attach_mitre([_row_to_alert(r) for r in rows]))
+
+    def mitre_in_use(self) -> list[tuple[str, str, int]]:
+        """(tactic, technique_id, alert count) for every ATT&CK tag on an alert (filter options)."""
+        return [(r[0], r[1], int(r[2])) for r in self._conn().execute(
+            "SELECT tactic, technique_id, count(DISTINCT alert_id) FROM alert_mitre GROUP BY tactic, technique_id")]
+
+    def coverage_counts(self) -> dict[tuple[str, str], int]:
+        """Alerts per (tactic, technique) for the coverage grid, counted like the Alerts filter: a
+        parent technique's count includes its sub-techniques (each alert once)."""
+        conn = self._conn()
+        out = {(r[0], r[1]): int(r[2]) for r in conn.execute(
+            "SELECT tactic, technique_id, count(DISTINCT alert_id) FROM alert_mitre "
+            "WHERE instr(technique_id, '.') > 0 GROUP BY tactic, technique_id")}
+        for tactic, parent, n in conn.execute(
+                "SELECT tactic, CASE WHEN instr(technique_id, '.') > 0 "
+                "THEN substr(technique_id, 1, instr(technique_id, '.') - 1) ELSE technique_id END AS p, "
+                "count(DISTINCT alert_id) FROM alert_mitre GROUP BY tactic, p"):
+            out[(tactic, parent)] = int(n)
+        return out
+
+    def tagged_alert_count(self) -> int:
+        """Alerts carrying at least one ATT&CK tag."""
+        return int(self._conn().execute("SELECT count(DISTINCT alert_id) FROM alert_mitre").fetchone()[0])
 
     def alert_status_counts(self, f: AlertFilter) -> dict[str, int]:
         """Lifecycle tab badges: counts per status under the *non-status* filters."""
@@ -728,6 +902,89 @@ class Database:
             "ORDER BY is_primary DESC, technique_id", (alert_id,)).fetchall()
         return [MitreTag(tactic=r[0], technique_id=r[1], primary=bool(r[2])) for r in rows]
 
+    def _attach_incidents(self, alerts: list[SecurityAlert]) -> list[SecurityAlert]:
+        by_id = {a.id: a for a in alerts if a.id is not None}
+        ids = list(by_id)
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            marks = ",".join("?" * len(chunk))
+            conn = self._conn()
+            for aid, case in conn.execute(
+                    f"SELECT alert_id, incident_id FROM incident_alerts WHERE alert_id IN ({marks})", chunk):
+                by_id[aid].incident_id = int(case)
+            for case, n in conn.execute(
+                    f"SELECT incident_id, count(*) FROM incident_alerts WHERE incident_id IN ({marks}) "
+                    "GROUP BY incident_id", chunk):
+                by_id[case].linked_count = int(n)
+        return alerts
+
+    # ------------------------------------------------------------------ incident grouping (FR-27)
+    def case_id_of(self, alert_id: int) -> int:
+        """The case an alert belongs to: its own id unless it is linked under another alert."""
+        row = self._conn().execute("SELECT incident_id FROM incident_alerts WHERE alert_id = ?",
+                                   (alert_id,)).fetchone()
+        return int(row[0]) if row else int(alert_id)
+
+    def case_member_ids(self, case_id: int) -> list[int]:
+        return [int(r[0]) for r in self._conn().execute(
+            "SELECT alert_id FROM incident_alerts WHERE incident_id = ? ORDER BY linked_at, alert_id", (case_id,))]
+
+    def case_alerts(self, case_id: int) -> list[SecurityAlert]:
+        """The case's primary alert first, then the linked alerts (oldest link first)."""
+        out = []
+        for aid in [case_id, *self.case_member_ids(case_id)]:
+            a = self.get_alert(aid)
+            if a is not None:
+                out.append(a)
+        return self._attach_incidents(out)
+
+    def link_alerts(self, case_id: int, alert_ids: list[int], actor: str | None = None) -> list[int]:
+        """Link alerts under ``case_id`` in one transaction. A linked alert that was itself a case brings
+        its own members along (cases never nest). Returns the ids newly under the case."""
+        now = time.time()
+        moved: list[int] = []
+        with self.transaction() as conn:
+            if conn.execute("SELECT 1 FROM alerts WHERE id = ?", (case_id,)).fetchone() is None:
+                raise LookupError(f"Alert #{case_id} does not exist")
+            conn.execute("DELETE FROM incident_alerts WHERE alert_id = ?", (case_id,))   # the case is a root
+            for aid in dict.fromkeys(int(a) for a in alert_ids):
+                if aid == case_id:
+                    continue
+                if conn.execute("SELECT 1 FROM alerts WHERE id = ?", (aid,)).fetchone() is None:
+                    raise LookupError(f"Alert #{aid} does not exist")
+                # an alert that was a case brings its members along
+                members = [int(r[0]) for r in conn.execute(
+                    "SELECT alert_id FROM incident_alerts WHERE incident_id = ?", (aid,))]
+                conn.execute("UPDATE incident_alerts SET incident_id = ?, linked_at = ?, linked_by = ? "
+                             "WHERE incident_id = ?", (case_id, now, actor, aid))
+                moved.extend(members)
+                prev = conn.execute("SELECT incident_id FROM incident_alerts WHERE alert_id = ?",
+                                    (aid,)).fetchone()
+                conn.execute("INSERT INTO incident_alerts(incident_id, alert_id, linked_at, linked_by) "
+                             "VALUES (?, ?, ?, ?) ON CONFLICT(alert_id) DO UPDATE SET "
+                             "incident_id = excluded.incident_id, linked_at = excluded.linked_at, "
+                             "linked_by = excluded.linked_by", (case_id, aid, now, actor))
+                if prev is None or int(prev[0]) != case_id:
+                    moved.append(aid)
+        return list(dict.fromkeys(moved))
+
+    def unlink_alert(self, alert_id: int) -> int | None:
+        """Remove an alert from its case. Returns the case id, or None if it was not linked."""
+        with self.transaction() as conn:
+            row = conn.execute("SELECT incident_id FROM incident_alerts WHERE alert_id = ?", (alert_id,)).fetchone()
+            if row is None:
+                return None
+            conn.execute("DELETE FROM incident_alerts WHERE alert_id = ?", (alert_id,))
+            return int(row[0])
+
+    def open_cases(self, limit: int = 300) -> list[SecurityAlert]:
+        """Alerts that can receive linked alerts: not resolved and not themselves linked under a case."""
+        rows = self._conn().execute(
+            "SELECT * FROM alerts a WHERE a.status != 'Resolved' AND NOT EXISTS "
+            "(SELECT 1 FROM incident_alerts i WHERE i.alert_id = a.id) ORDER BY a.created_at DESC LIMIT ?",
+            (limit,)).fetchall()
+        return self._attach_incidents(self._attach_mitre([_row_to_alert(r) for r in rows]))
+
     def _attach_mitre(self, alerts: list[SecurityAlert]) -> list[SecurityAlert]:
         by_id = {a.id: a for a in alerts if a.id is not None}
         ids = list(by_id)
@@ -751,15 +1008,22 @@ class Database:
         sql += " GROUP BY m.technique_id"
         return {r[0]: int(r[1]) for r in self._conn().execute(sql, params)}
 
-    def host_tactics_since(self, host: str | None, since: float, exclude_alert_id: int | None = None) -> set[str]:
-        """Distinct ATT&CK tactics already alerted on a host since ``since`` (attack-chain scoring)."""
+    def host_tactics_since(self, host: str | None, since: float, exclude_alert_id: int | None = None,
+                           historical: bool = False, until: float | None = None) -> set[str]:
+        """Distinct ATT&CK tactics already alerted on a host since ``since`` (attack-chain scoring).
+
+        Live and historical (offline-import) alerts are separate timelines: an import of old logs
+        never chains with today's alerts, and the other way round."""
         if not host:
             return set()
-        rows = self._conn().execute(
-            "SELECT DISTINCT m.tactic FROM alert_mitre m JOIN alerts a ON a.id = m.alert_id "
-            "WHERE a.host = ? AND a.created_at >= ? AND a.id != ?",
-            (host, since, exclude_alert_id if exclude_alert_id is not None else -1)).fetchall()
-        return {r[0] for r in rows}
+        sql = ("SELECT DISTINCT m.tactic FROM alert_mitre m JOIN alerts a ON a.id = m.alert_id "
+               "WHERE a.host = ? AND a.created_at >= ? AND a.id != ? AND "
+               + ("a.origin = 'import'" if historical else "a.origin != 'import'"))
+        params: list[Any] = [host, since, exclude_alert_id if exclude_alert_id is not None else -1]
+        if until is not None:
+            sql += " AND a.created_at <= ?"
+            params.append(until)
+        return {r[0] for r in self._conn().execute(sql, params).fetchall()}
 
     def recent_alerts_for_ip(self, rule_ids: Iterable[str], source_ip: str, since: float) -> list[SecurityAlert]:
         ids = list(rule_ids)
@@ -802,6 +1066,47 @@ class Database:
         with self.transaction() as conn:
             conn.execute("INSERT INTO app_settings(key, value) VALUES (?, ?) "
                          "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
+
+    # ------------------------------------------------------------------ detection rule inventory (FR-31)
+    _RULE_COLS = ("key", "rule_id", "kind", "title", "state", "enabled", "builtin", "level", "category", "path",
+                  "line", "error", "detail", "mitre_json", "requires_json", "info_json", "updated_at")
+
+    def replace_detection_rules(self, rows: list[dict[str, Any]]) -> None:
+        """Replace the inventory in one transaction. Each row's ``enabled`` is taken as given
+        (callers keep the analyst's switch via :meth:`rule_switches`)."""
+        now = time.time()
+        cols = self._RULE_COLS
+        with self.transaction() as conn:
+            conn.execute("DELETE FROM detection_rules")
+            conn.executemany(
+                f"INSERT INTO detection_rules({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                [tuple(int(r.get(c, 1)) if c in ("enabled", "builtin") else
+                       (r.get(c) if c != "updated_at" else r.get(c, now)) for c in cols) for r in rows])
+
+    def list_detection_rules(self) -> list[dict[str, Any]]:
+        out = []
+        for r in self._conn().execute("SELECT * FROM detection_rules ORDER BY kind = 'file', builtin DESC, "
+                                      "rule_id IS NULL, rule_id, path"):
+            d = dict(r)
+            for k in ("mitre_json", "requires_json", "info_json"):
+                try:
+                    d[k[:-5]] = json.loads(d.pop(k) or ("{}" if k == "info_json" else "[]"))
+                except ValueError:
+                    d[k[:-5]] = {} if k == "info_json" else []
+            d["enabled"], d["builtin"] = bool(d["enabled"]), bool(d["builtin"])
+            out.append(d)
+        return out
+
+    def rule_switches(self) -> dict[str, bool]:
+        """rule_id → analyst's enabled switch, for every rule seen before."""
+        return {r[0]: bool(r[1]) for r in self._conn().execute(
+            "SELECT rule_id, enabled FROM detection_rules WHERE rule_id IS NOT NULL")}
+
+    def set_rule_enabled(self, rule_id: str, enabled: bool) -> bool:
+        with self.transaction() as conn:
+            cur = conn.execute("UPDATE detection_rules SET enabled = ?, updated_at = ? WHERE rule_id = ?",
+                               (int(enabled), time.time(), rule_id))
+            return cur.rowcount > 0
 
     def delete_alert(self, alert_id: int) -> int:
         """Delete an alert; notes and evidence links cascade. Returns the number of notes removed."""
@@ -989,12 +1294,18 @@ class Database:
             conn.execute("UPDATE scan_results SET alert_id = ? WHERE id = ?", (alert_id, scan_id))
             conn.execute("UPDATE alerts SET scan_id = COALESCE(scan_id, ?) WHERE id = ?", (scan_id, alert_id))
 
+    def set_alert_scan(self, alert_id: int, scan_id: int) -> None:
+        """Link an alert to a scan without re-pointing the scan's own alert."""
+        with self.transaction() as conn:
+            conn.execute("UPDATE alerts SET scan_id = COALESCE(scan_id, ?) WHERE id = ?", (scan_id, alert_id))
+
     def get_alert(self, alert_id: int) -> SecurityAlert | None:
         row = self._conn().execute("SELECT * FROM alerts WHERE id = ?", (alert_id,)).fetchone()
         if not row:
             return None
         alert = _row_to_alert(row)
         alert.mitre = self.get_alert_mitre(alert.id)
+        self._attach_incidents([alert])
         return alert
 
     def add_note(self, alert_id: int, author_role: str, body: str, created_at: float | None = None) -> Note:
@@ -1148,7 +1459,7 @@ def _row_to_log(r: sqlite3.Row) -> LogEvent:
         source_ip=r["source_ip"], username=r["username"], process=r["process"],
         file_path=r["file_path"], summary=r["summary"], raw=r["raw"], rule_match=r["rule_match"],
         origin=r["origin"], ingest_source=r["ingest_source"], dst_ip=r["dst_ip"], pid=r["pid"],
-        command_line=r["command_line"],
+        command_line=r["command_line"], import_job=r["import_job"],
     )
 
 

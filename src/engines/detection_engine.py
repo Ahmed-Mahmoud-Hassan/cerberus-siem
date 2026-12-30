@@ -67,15 +67,17 @@ class DetectionOutput:
     escalations: list[Escalation] = field(default_factory=list)
     links: list[EvidenceLink] = field(default_factory=list)
     scan_requests: list[tuple[PendingAlert, str]] = field(default_factory=list)
+    exec_events: list[LogEvent] = field(default_factory=list)   # process starts, for scan-on-execution
 
     def __bool__(self) -> bool:
-        return bool(self.alerts or self.escalations or self.links or self.scan_requests)
+        return bool(self.alerts or self.escalations or self.links or self.scan_requests or self.exec_events)
 
     def extend(self, other: DetectionOutput) -> None:
         self.alerts += other.alerts
         self.escalations += other.escalations
         self.links += other.links
         self.scan_requests += other.scan_requests
+        self.exec_events += other.exec_events
 
 
 # ---------------------------------------------------------------------------------- helpers
@@ -293,6 +295,8 @@ class EncodedPowerShellRule(DetectionRule):
     rule_id, rule_ref, name = "ENCODED_PS_01", "FR-06", "Encoded PowerShell"
     label = "Encoded PowerShell"
     mitre_spec = (("T1059.001", "execution", True), ("T1027", "defense-evasion", False))
+    # command lines (4688 with auditing / Sysmon 1), script blocks (4104) or Linux syslog
+    requires = ("scriptblock_logging|cmdline_auditing|sysmon|linux_syslog",)
 
     def __init__(self, thresholds: dict[str, Any]) -> None:
         self.seen = _LRU()
@@ -445,6 +449,12 @@ class SuspiciousTempDropRule(DetectionRule):
         out.alerts.append(pending)
         if self.auto_scan:
             out.scan_requests.append((pending, path))
+
+
+def _local(events: Any) -> bool:
+    """Only events collected on this machine may trigger a scan: a path sent by a remote agent (or
+    read from an imported file) names a file on another machine."""
+    return all(getattr(e, "ingest_source", "local_os") == "local_os" for e in (events or ()))
 
 
 # ---------------------------------------------------------------------------------- ATT&CK rules (Phase 1)
@@ -737,6 +747,7 @@ class SigmaRule(DetectionRule):
         self.name = rule.title
         self.requires = tuple(rule.requires)
         self.seen = _LRU()
+        self.correlations: list[CorrelationRule] = []   # correlations fed by this rule's matches
         super().__init__(thresholds or {})
 
     @property
@@ -756,9 +767,15 @@ class SigmaRule(DetectionRule):
     def evaluate(self, ev: LogEvent, out: DetectionOutput) -> None:
         self.evaluate_view(ev, sigma.EventView(ev), out)
 
-    def evaluate_view(self, ev: LogEvent, view: sigma.EventView, out: DetectionOutput) -> None:
+    def evaluate_view(self, ev: LogEvent, view: sigma.EventView, out: DetectionOutput,
+                      generate: bool = True, active_correlations: set[str] | None = None) -> None:
         r = self.rule
         if not self._enabled or not r.matches(view):
+            return
+        for corr in self.correlations:
+            if active_correlations is None or corr.rule_id in active_correlations:
+                corr.observe(ev, view, out)
+        if not (generate and r.generate):
             return
         level = r.level
         if r.raise_level is not None and r.raise_level[0](view) and \
@@ -790,8 +807,121 @@ class SigmaRule(DetectionRule):
             f"{ev.host or 'unknown host'}."), cooldown_s=float(r.cooldown_seconds)))
 
 
+class CorrelationRule(DetectionRule):
+    """A Sigma correlation (``event_count`` / ``value_count``) over the matches of its base rules.
+
+    Base rules call :meth:`observe` on every match; events are grouped by ``group-by`` fields
+    and counted in a sliding ``timespan`` window. The alert fires as soon as the threshold is
+    reached, then the dedup cooldown applies per group."""
+
+    kind = "correlation"
+    MAX_GROUPS = 5_000
+    MAX_PER_GROUP = 10_000
+    EVIDENCE_EVENTS = 50
+
+    def __init__(self, corr: sigma.SigmaCorrelationDef, thresholds: dict[str, Any] | None = None) -> None:
+        self.corr = corr
+        self.rule_id = corr.rule_id
+        self.rule_ref = "FR-31"
+        self.name = corr.title
+        self.requires = tuple(corr.requires)
+        self.windows: _LRU = _LRU(self.MAX_GROUPS)      # group → deque[(ts, value)]
+        self.recent: _LRU = _LRU(self.MAX_GROUPS)       # group → deque[LogEvent] (evidence)
+        self.seen = _LRU()
+        super().__init__(thresholds or {})
+
+    def same_shape(self, other: "CorrelationRule") -> bool:
+        a, b = self.corr, other.corr
+        return (a.type, a.group_by, a.timespan_s, a.value_field) == (b.type, b.group_by, b.timespan_s, b.value_field)
+
+    @property
+    def mitre(self) -> list[MitreTag]:
+        return [MitreTag(t.tactic, t.technique_id, t.primary) for t in self.corr.mitre]
+
+    def configure(self, thresholds: dict[str, Any]) -> None:
+        self._enabled = bool(thresholds.get("sigma", {}).get("enabled", True))
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+    def dispatch_keys(self) -> list[DispatchKey]:
+        return []                               # fed by its base rules, never dispatched directly
+
+    def evaluate(self, ev: LogEvent, out: DetectionOutput) -> None:
+        return None
+
+    def observe(self, ev: LogEvent, view: sigma.EventView, out: DetectionOutput) -> None:
+        c = self.corr
+        if not self._enabled:
+            return
+        group_vals = [view.get(f) for f in c.group_by]
+        key = tuple(str(v).lower() if v not in (None, "") else None for v in group_vals)
+        value = None
+        if c.type == "value_count":
+            raw = view.get(c.value_field or "")
+            if raw in (None, ""):
+                return                          # nothing to count
+            value = str(raw).lower()
+        dq = self.windows.get(key)
+        if dq is None:
+            dq = deque()
+        horizon = ev.ts - c.timespan_s
+        while dq and dq[0][0] < horizon:
+            dq.popleft()
+        dq.append((ev.ts, value))
+        while len(dq) > self.MAX_PER_GROUP:
+            dq.popleft()
+        self.windows.touch(key, dq)
+        rec = self.recent.get(key)
+        if rec is None:
+            rec = deque(maxlen=self.EVIDENCE_EVENTS)
+        while rec and rec[0].ts < horizon:
+            rec.popleft()
+        rec.append(ev)
+        self.recent.touch(key, rec)
+        n = len(dq) if c.type == "event_count" else len({v for _t, v in dq})
+        if not c.threshold_met(n):
+            return
+        group = ", ".join(f"{f}={v if v not in (None, '') else '-'}" for f, v in zip(c.group_by, group_vals))
+        extra = {"count": n, "group": group or "all", "for_group": f" for {group}" if group else "",
+                 "window": window_label(c.timespan_s)}
+        dedup = sigma.render_template(c.dedup_key, view, c, extra)
+        last = self.seen.get(dedup)
+        if last is not None and c.cooldown_seconds and ev.ts - last < c.cooldown_seconds:
+            return
+        self.seen.touch(dedup, ev.ts)
+        severity = c.severity
+        _annotate(ev, c.title, {"CRITICAL": "CRITICAL", "HIGH": "HIGH", "MEDIUM": "WARNING"}.get(severity))
+        events = list(rec)
+        evidence = {
+            "rule_matched": c.rule_id, "sigma_id": c.sigma_id, "sigma_title": c.title, "level": c.level,
+            "correlation": {"type": c.type, "base_rules": list(c.base_rule_ids), "group_by": list(c.group_by),
+                            "group": group or None, "timespan": window_label(c.timespan_s),
+                            "condition": f"{c.op} {c.threshold}" + (f" distinct {c.value_field}"
+                                                                    if c.value_field else ""),
+                            "count": n},
+            "first_event": _iso(events[0].ts) if events else None, "last_event": _iso(ev.ts),
+            "host": ev.host, "guidance": {"what": c.guidance_what, "steps": c.guidance_steps},
+        }
+        if c.value_field:
+            evidence["correlation"]["values"] = sorted({v for _t, v in dq if v})[:50]
+        ip = ev.source_ip if ev.source_ip not in _LOCAL_IPS else None
+        alert = SecurityAlert(
+            severity=severity, category=c.category, rule_id=c.rule_id, rule_ref=self.rule_ref, title=c.alert_title,
+            summary=sigma.render_template(c.summary_template, view, c, extra), source=ev.os_source, host=ev.host,
+            source_ip=ip, username=None if c.type == "value_count" else ev.username, created_at=time.time(),
+            evidence_json=json.dumps(evidence, indent=2, ensure_ascii=False, default=str),
+            dedup_key=f"SIGMA|{dedup}", mitre=self.mitre, severity_score=LEVEL_BASE[c.level])
+        out.alerts.append(PendingAlert(alert, events, (
+            f"Alert {{display_id}} raised by Detection Engine: {c.rule_id} (Sigma correlation: {c.title}; "
+            f"{n} {'distinct ' + c.value_field + ' values' if c.value_field else 'events'}{extra['for_group']} "
+            f"within {extra['window']})."), cooldown_s=float(c.cooldown_seconds)))
+
+
 # ---------------------------------------------------------------------------------- engine
 ERROR_LIMIT, ERROR_WINDOW_S = 100, 600.0
+_PROCESS_START_IDS = frozenset({"4688", "SYSMON-1"})
 
 
 class DetectionEngine:
@@ -803,8 +933,11 @@ class DetectionEngine:
     """
 
     def __init__(self, thresholds: dict[str, Any],
-                 sigma_dirs: list[tuple[Any, bool]] | None = None) -> None:
+                 sigma_dirs: list[tuple[Any, bool]] | None = None, defer_sigma: bool = False) -> None:
+        """``defer_sigma``: skip the initial Sigma load; the pipeline consumer calls :meth:`ensure_sigma`
+        before its first batch, so a large rule set never parses on the GUI thread."""
         self._lock = threading.RLock()
+        self.sigma_loaded = threading.Event()
         self.thresholds = thresholds
         self.python_rules: list[DetectionRule] = [
             BruteForceRule(thresholds), EncodedPowerShellRule(thresholds), SuspiciousTempDropRule(thresholds),
@@ -814,29 +947,70 @@ class DetectionEngine:
         self.sigma_dirs = sigma_dirs if sigma_dirs is not None else [
             (paths.BUILTIN_SIGMA_DIR, True), (paths.CUSTOM_SIGMA_DIR, False)]
         self.sigma_errors: list[str] = []
+        self.sigma_report: sigma.LoadReport = sigma.LoadReport()
         self.rules: list[DetectionRule] = list(self.python_rules)
         self.errors: dict[str, deque[float]] = {}
-        self.disabled: dict[str, str] = {}
+        self.disabled: dict[str, str] = {}          # auto-disabled after repeated errors (this session)
+        self.user_disabled: set[str] = set()        # switched off in the Rule Inspector (persisted in the DB)
         self.evaluated = 0
         self._index: dict[DispatchKey, list[DetectionRule]] = {}
         self._cand_cache: dict[tuple[str | None, str | None, str | None], list[DetectionRule]] = {}
         self._indexed: tuple[int, int] = (0, 0)
+        if not defer_sigma:
+            self.load_sigma()
+
+    def ensure_sigma(self, timeout: float | None = None) -> bool:
+        """Load Sigma rules once if construction deferred it. With ``timeout``, wait for a load
+        already running on another thread instead (e.g. the inventory sync during start-up)."""
+        if self.sigma_loaded.is_set():
+            return True
+        if timeout is not None:
+            return self.sigma_loaded.wait(timeout)
         self.load_sigma()
+        return True
 
     # ------------------------------------------------------------------ rule set
     def load_sigma(self) -> list[str]:
-        """(Re)load Sigma rules from disk. Invalid files are reported, never raised."""
-        report = sigma.load_rule_dirs([(Path(p), b)
-                                       for p, b in self.sigma_dirs])
+        """(Re)load Sigma rules from disk. Invalid files are reported, never raised.
+
+        Parsing happens outside the engine lock; the new rule set is swapped in atomically, so
+        ingestion never pauses. Dedup memory and correlation windows carry over for rules whose
+        id (and, for correlations, shape) is unchanged."""
+        report = sigma.load_rule_dirs([(Path(p), b) for p, b in self.sigma_dirs])
+        py_ids = {r.rule_id for r in self.python_rules}
+        for d in [*report.rules, *report.correlations]:
+            if d.rule_id in py_ids:
+                report.errors.append(f"{Path(d.path).name}: rule_id {d.rule_id} is reserved by a built-in "
+                                     "detection (skipped)")
+                for e in report.entries:
+                    if e.rule_id == d.rule_id and e.path == d.path:
+                        e.state, e.error, e.rule_id = "invalid", report.errors[-1], None
+        sig = {d.rule_id: SigmaRule(d, self.thresholds) for d in report.rules if d.rule_id not in py_ids}
+        corrs = [CorrelationRule(c, self.thresholds) for c in report.correlations if c.rule_id not in py_ids]
+        for c in corrs:
+            for bid in c.corr.base_rule_ids:
+                if bid in sig:
+                    sig[bid].correlations.append(c)
         with self._lock:
+            old = {r.rule_id: r for r in self.rules}
+            for r in [*sig.values(), *corrs]:
+                prev = old.get(r.rule_id)
+                if isinstance(r, CorrelationRule) and isinstance(prev, CorrelationRule) and r.same_shape(prev):
+                    r.windows, r.recent, r.seen = prev.windows, prev.recent, prev.seen
+                elif isinstance(r, SigmaRule) and isinstance(prev, SigmaRule):
+                    r.seen = prev.seen
             self.sigma_errors = report.errors
-            py_ids = {r.rule_id for r in self.python_rules}
-            sig = [SigmaRule(d, self.thresholds) for d in report.rules if d.rule_id not in py_ids]
-            self.rules = [*self.python_rules, *sig]
+            self.sigma_report = report
+            self.rules = [*self.python_rules, *sig.values(), *corrs]
             self._rebuild_index()
+        self.sigma_loaded.set()
         for e in report.errors:
             log.warning("Sigma rule rejected: %s", e)
         return report.errors
+
+    def set_user_disabled(self, rule_ids: set[str]) -> None:
+        with self._lock:
+            self.user_disabled = set(rule_ids)
 
     def _rebuild_index(self) -> None:
         idx: dict[DispatchKey, list[DetectionRule]] = {}
@@ -885,13 +1059,23 @@ class DetectionEngine:
         out = []
         for r in self.rules:
             row = {"rule_id": r.rule_id, "rule_ref": r.rule_ref, "name": r.name, "kind": r.kind,
-                   "enabled": r.enabled and r.rule_id not in self.disabled,
+                   "enabled": r.enabled and r.rule_id not in self.disabled and r.rule_id not in self.user_disabled,
+                   "user_disabled": r.rule_id in self.user_disabled,
+                   "config_enabled": r.enabled,
                    "requires": list(r.requires),
                    "mitre": [{"technique_id": t.technique_id, "tactic": t.tactic, "primary": t.primary}
                              for t in r.mitre]}
             if isinstance(r, SigmaRule):
                 row.update(level=r.rule.level, inferred=list(r.rule.inferred), path=r.rule.path,
-                           builtin=r.rule.builtin, untagged=not r.rule.mitre)
+                           builtin=r.rule.builtin, untagged=not r.rule.mitre, line=r.rule.line,
+                           generate=r.rule.generate, category=r.rule.category,
+                           correlations=[c.rule_id for c in r.correlations])
+            elif isinstance(r, CorrelationRule):
+                c = r.corr
+                row.update(level=c.level, inferred=list(c.inferred), path=c.path, builtin=c.builtin,
+                           untagged=not c.mitre, line=c.line, category=c.category, correlation_type=c.type,
+                           base_rules=list(c.base_rule_ids), timespan=window_label(c.timespan_s),
+                           condition=f"{c.op} {c.threshold}", group_by=list(c.group_by))
             if r.rule_id in self.disabled:
                 row["disabled_reason"] = self.disabled[r.rule_id]
             out.append(row)
@@ -923,6 +1107,9 @@ class DetectionEngine:
         with self._lock:
             seq = next((r for r in self.python_rules if isinstance(r, ValidAccountAfterAttackRule)), None)
             disabled = self.disabled
+            off = self.user_disabled
+            active_corrs = {r.rule_id for r in self.rules if isinstance(r, CorrelationRule)
+                            and r.rule_id not in off and r.rule_id not in disabled}
             for ev in sorted(events, key=lambda e: e.ts):
                 self.evaluated += 1
                 view: sigma.EventView | None = None
@@ -930,13 +1117,20 @@ class DetectionEngine:
                 for rule in self._candidates(ev):
                     if rule.rule_id in disabled:
                         continue
+                    switched_off = rule.rule_id in off
                     try:
                         if isinstance(rule, SigmaRule):
                             if not rule.enabled:
                                 continue
+                            # a switched-off building block still feeds its enabled correlations
+                            if switched_off and not any(c.rule_id in active_corrs for c in rule.correlations):
+                                continue
                             if view is None:
                                 view = sigma.EventView(ev)
-                            rule.evaluate_view(ev, view, out)
+                            rule.evaluate_view(ev, view, out, generate=not switched_off,
+                                               active_correlations=active_corrs)
+                        elif switched_off:
+                            continue
                         else:
                             rule.evaluate(ev, out)
                     except Exception:  # a buggy rule must never stop ingestion
@@ -953,15 +1147,23 @@ class DetectionEngine:
 class DetectionCoordinator:
     """Pipeline hook: evaluate before the insert, commit alerts after it (rows then have ids)."""
 
-    def __init__(self, engine: DetectionEngine, db: Any, controller: Any, scanner: Any = None) -> None:
+    def __init__(self, engine: DetectionEngine, db: Any, controller: Any, scanner: Any = None,
+                 historical: str | None = None) -> None:
+        """``historical``: offline-import mode (FR-04, decision 11), given the imported file's name.
+        Alerts get ``origin='import'`` and the time of their evidence, never merge with live
+        alerts, and never request scans (the files named are on another machine or long gone)."""
         self.engine = engine
         engine.attach_store(db)
         self.db = db
         self.controller = controller
-        self.scanner = scanner
+        self.scanner = None if historical else scanner
+        self.historical = historical
         self.alerts_created = 0
 
     def warm_up(self) -> None:
+        from src.engines.rule_registry import load_disabled   # analyst switches, before the first event
+        self.engine.ensure_sigma()                               # deferred off the GUI thread
+        self.engine.set_user_disabled(load_disabled(self.db))
         bf = self.engine.rule(BruteForceRule.rule_id)
         try:
             spray = self.engine.rule(PasswordSprayingRule.rule_id)
@@ -972,7 +1174,11 @@ class DetectionCoordinator:
             log.exception("detection warm-up failed")
 
     def before_insert(self, events: list[LogEvent]) -> DetectionOutput:
-        return self.engine.evaluate(events)
+        out = self.engine.evaluate(events)
+        if self.scanner is not None:      # scan-on-execution candidates (policy decides on the path)
+            out.exec_events = [ev for ev in events if ev.category == "Process Execution" and ev.file_path
+                               and ev.event_id in _PROCESS_START_IDS and ev.ingest_source == "local_os"]
+        return out
 
     def after_insert(self, out: DetectionOutput) -> None:
         if not out:
@@ -997,15 +1203,41 @@ class DetectionCoordinator:
             except Exception:
                 log.exception("Could not escalate alert %s", esc.target.alert_id)
         if self.scanner is not None:
-            for p, path in out.scan_requests:
-                if os.path.isfile(path):
-                    try:
-                        self.scanner.scan_files([path], context={"temp_alert_id": p.alert_id})
-                    except Exception:
-                        log.exception("Auto-scan request failed for %s", path)
+            self._request_scans(out)
+
+    def _request_scans(self, out: DetectionOutput) -> None:
+        """Scan on suspicious execution: (a) files named by new alerts, (b) programs started from
+        user-writable folders. Dedup, caching and the rate limit live in the scanner's policy."""
+        from src.engines.auto_scan import AutoScanPolicy
+        policy = self.scanner.auto_policy
+        explicit = {id(p) for p, _path in out.scan_requests}
+        for p, path in out.scan_requests:                         # temp drops (auto_scan: true)
+            if p.alert_id is not None and _local(p.events):
+                self.scanner.request_auto_scan(path, p.alert_id, "rule_alert")
+        for p in out.alerts:
+            path = p.alert.file_path
+            if p.alert_id is None or not path or id(p) in explicit or p.alert.rule_id == SuspiciousTempDropRule.rule_id:
+                continue
+            ev = p.events[-1] if p.events else None
+            if _local(p.events) and AutoScanPolicy.eligible_event(ev):
+                self.scanner.request_auto_scan(path, p.alert_id, "rule_alert")
+        if out.exec_events and policy.trigger_enabled("user_writable_exec"):
+            for ev in out.exec_events:
+                if _local([ev]) and policy.is_user_writable(ev.file_path or ""):
+                    self.scanner.request_auto_scan(ev.file_path or "", None, "user_writable_exec")
 
     def _commit(self, p: PendingAlert) -> None:
         ids = [e.id for e in p.events if e.id is not None]
+        if self.historical:
+            p.alert.origin = "import"
+            if p.events:
+                p.alert.created_at = max(e.ts for e in p.events)
+                p.alert.updated_at = time.time()
+            p.note = ((p.note + " ") if p.note else "") + (
+                f"Historical alert: raised while importing {self.historical}; times are the original event times.")
+            p.alert_id = self.controller.create_alert(p.alert, ids, auto_note=p.note)
+            self.alerts_created += 1
+            return
         existing = self.db.find_active_alert_by_dedup([p.alert.dedup_key]) if p.alert.dedup_key else None
         if existing is not None and existing.id is not None and p.cooldown_s and \
                 time.time() - existing.created_at < p.cooldown_s:

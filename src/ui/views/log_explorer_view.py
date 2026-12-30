@@ -5,6 +5,7 @@ late results from superseded queries (fast typing, rapid paging) are dropped.
 """
 from __future__ import annotations
 
+import json
 import logging
 import math
 import time
@@ -13,16 +14,19 @@ from typing import Any
 from PySide6.QtCore import QModelIndex, QPoint, Qt, Signal, Slot
 from PySide6.QtGui import QAction, QGuiApplication, QMouseEvent
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu,
-    QPushButton, QSplitter, QStackedWidget, QTableView, QTabWidget, QVBoxLayout, QWidget,
+    QAbstractItemView, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QMenu, QProgressBar, QPushButton, QSplitter, QStackedWidget, QTableView, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from src.core.alert_controller import AlertIncidentController
 from src.core.event_bus import bus
 from src.core.models import LogEvent, LogPage, LogQuery, strip_requirement_codes
+from src.engines import offline_importer
 from src.ui.dialogs.custom_range_dialog import CustomRangeDialog
+from src.ui.dialogs.import_dialogs import ImportSetupDialog, ImportSummaryDialog
 from src.ui.models.log_table_model import (
-    COL_CAT, COL_OS, COL_SEV, COL_TS, LOG_ID_ROLE, SEVERITY_ROLE, LogTableModel, format_ts, row_from_event,
+    COL_CAT, COL_DST_IP, COL_EVENT_ID, COL_FILE, COL_HOST, COL_INGEST, COL_OS, COL_PID, COL_SEV, COL_SRC_IP,
+    COL_SUMMARY, COL_TS, COL_USER, COLUMN_LABELS, COLUMNS, DEFAULT_COLUMNS, LOG_ID_ROLE, SEVERITY_ROLE, LogTableModel, format_ts, row_from_event,
     row_matches,
 )
 from src.ui.theme import PALETTE
@@ -36,9 +40,23 @@ from src.ui.workers import run_db
 
 log = logging.getLogger(__name__)
 
+
+def _import_actor() -> str:
+    import getpass
+    try:
+        return getpass.getuser()
+    except Exception:  # noqa: BLE001
+        return "analyst"
+
 SEVERITY_OPTIONS: list[tuple[str, str | None]] = [
     ("All Severities", None), ("Critical", "CRITICAL"), ("High", "HIGH"), ("Warning", "WARNING"), ("Info", "INFO")]
 SOURCE_OPTIONS: list[tuple[str, str | None]] = [("All Sources", None), ("Windows", "Windows"), ("Linux", "Linux")]
+INGEST_OPTIONS: list[tuple[str, str | None]] = [
+    ("All", None), ("Live (this machine)", "local_os"), ("Imported", "offline_import"), ("Remote Agents", "remote_agent")]
+ALL_TIME_INDEX = 4
+COLUMNS_SETTING = "log_explorer_columns"
+IMPORT_FILTER = ("Log files (*.evtx *.log *.txt *.csv *.json *.jsonl *.ndjson *.gz);;"
+                 "Windows event logs (*.evtx);;All files (*)")
 CUSTOM = "custom"
 TIME_OPTIONS: list[tuple[str, Any]] = [
     ("Last 15 Minutes", 900), ("Last 1 Hour", 3600), ("Last 24 Hours", 86400), ("Last 7 Days", 7 * 86400),
@@ -126,6 +144,7 @@ class _Field(QWidget):
 class LogExplorerView(QWidget):
     request_scan = Signal(list, bool)
     request_investigation = Signal(int)
+    request_alerts = Signal(dict)
 
     def __init__(self, ctx: Any, controller: AlertIncidentController, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -153,6 +172,7 @@ class LogExplorerView(QWidget):
         self._selected_id: int | None = None
         self._selected_event: LogEvent | None = None
         self._escalating = False
+        self._import_job: offline_importer.ImportJob | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 22, 24, 20)
@@ -161,6 +181,23 @@ class LogExplorerView(QWidget):
         header = PageHeader("Log Explorer & Search")
         self.showing = label("", "mono-muted")
         header.add_right(self.showing)
+        self.import_btn = button("Import Offline Logs", None, "upload",
+                                 tooltip="Import .evtx, syslog, CSV or JSON files from another machine or an "
+                                         "earlier time")
+        self.import_btn.clicked.connect(self._choose_import)
+        self.columns_btn = button("Columns", None, "list", tooltip="Choose which columns the log table shows")
+        self.columns_menu = QMenu(self.columns_btn)
+        self._column_actions: dict[int, Any] = {}
+        for col, text in COLUMN_LABELS.items():
+            act = self.columns_menu.addAction(text)
+            act.setCheckable(True)
+            act.toggled.connect(lambda on, c=col: self._toggle_column(c, on))
+            self._column_actions[col] = act
+        self.columns_menu.addSeparator()
+        self.columns_menu.addAction("Reset to Default", lambda: self._apply_columns(DEFAULT_COLUMNS))
+        self.columns_btn.setMenu(self.columns_menu)
+        header.add_right(self.columns_btn)
+        header.add_right(self.import_btn)
         root.addWidget(header)
         root.addWidget(self._build_filter_card())
 
@@ -212,15 +249,20 @@ class LogExplorerView(QWidget):
         row2 = QHBoxLayout()
         row2.setSpacing(8)
         self.severity = self._combo(SEVERITY_OPTIONS, 150)
-        self.source = self._combo(SOURCE_OPTIONS, 176)
+        self.source = self._combo(SOURCE_OPTIONS, 150)
+        self.ingest = self._combo(INGEST_OPTIONS, 170)
+        self.ingest.setToolTip("Where the rows came from: collected live on this machine, imported from a file, "
+                               "or sent by a remote agent")
         self.time = self._combo(TIME_OPTIONS, 176)
         self.time.setCurrentIndex(DEFAULT_TIME_INDEX)
-        for text, combo in (("Severity:", self.severity), ("Source:", self.source), ("Time:", self.time)):
+        for text, combo in (("Severity:", self.severity), ("Source:", self.source), ("Ingest:", self.ingest),
+                            ("Time:", self.time)):
             row2.addWidget(label(text, "muted"))
             row2.addWidget(combo)
             row2.addSpacing(6)
         self.severity.currentIndexChanged.connect(lambda _i: self.run_query(reset_page=True))
         self.source.currentIndexChanged.connect(lambda _i: self.run_query(reset_page=True))
+        self.ingest.currentIndexChanged.connect(lambda _i: self.run_query(reset_page=True))
         self.time.activated.connect(self._on_time_activated)
         self.evidence_chip = QPushButton()
         self.evidence_chip.setObjectName("FilterChip")
@@ -236,6 +278,27 @@ class LogExplorerView(QWidget):
         self.live_toggle.clicked.connect(self._on_live_clicked)
         row2.addWidget(self.live_toggle)
         card.body.addLayout(row2)
+
+        # offline import progress (hidden when idle)
+        self.import_strip = QFrame()
+        self.import_strip.setProperty("role", "inset")
+        il = QHBoxLayout(self.import_strip)
+        il.setContentsMargins(12, 8, 8, 8)
+        il.setSpacing(12)
+        self.import_text = label("", "progress-text")
+        il.addWidget(self.import_text)
+        self.import_bar = QProgressBar()
+        self.import_bar.setRange(0, 100)
+        self.import_bar.setTextVisible(False)
+        self.import_bar.setFixedHeight(8)
+        il.addWidget(self.import_bar, 1)
+        self.import_pct = label("0%", "progress-pct")
+        il.addWidget(self.import_pct)
+        self.import_cancel = button("Cancel", None, "x-circle")
+        self.import_cancel.clicked.connect(self._cancel_import)
+        il.addWidget(self.import_cancel)
+        self.import_strip.hide()
+        card.body.addWidget(self.import_strip)
         return card
 
     @staticmethod
@@ -276,9 +339,14 @@ class LogExplorerView(QWidget):
         hh.setSectionsClickable(True)
         hh.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         hh.setStretchLastSection(True)
-        hh.setMinimumSectionSize(80)
-        for col, width in ((COL_TS, 210), (COL_SEV, 122), (COL_OS, 128), (COL_CAT, 170)):
+        hh.setMinimumSectionSize(64)
+        for col, width in ((COL_TS, 210), (COL_SEV, 122), (COL_OS, 128), (COL_CAT, 170), (COL_INGEST, 120),
+                           (COL_EVENT_ID, 100), (COL_SRC_IP, 140), (COL_DST_IP, 140), (COL_PID, 80),
+                           (COL_USER, 150), (COL_HOST, 160), (COL_FILE, 260)):
             hh.resizeSection(col, width)
+        hh.moveSection(hh.visualIndex(COL_SUMMARY), len(COLUMNS) - 1)   # the message stays last and stretches
+        self._apply_columns(DEFAULT_COLUMNS, save=False)
+        run_db(self.db.get_setting, COLUMNS_SETTING, on_result=self._restore_columns, owner=self)
         hh.sectionClicked.connect(self._on_header_clicked)
         self.table.selectionModel().currentRowChanged.connect(self._on_current_row_changed)
         self.table.pressed.connect(lambda _i: self._pause("row selected"))
@@ -387,6 +455,20 @@ class LogExplorerView(QWidget):
         hl.addWidget(self.copy_raw)
         rl.addWidget(holder, 0, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight)
         self.tabs.addTab(raw_page, "Raw Log Payload")
+
+        norm_page = QWidget()
+        nl = QGridLayout(norm_page)
+        nl.setContentsMargins(20, 16, 20, 16)
+        self.norm_view = JsonViewer()
+        self.norm_view.setToolTip("The event in Cerberus's normalized schema, the same shape remote agents send")
+        nl.addWidget(self.norm_view, 0, 0)
+        self.copy_norm = CopyButton(lambda: self.norm_view.toPlainText(), "Copy JSON")
+        nholder = QWidget()
+        nhl = QHBoxLayout(nholder)
+        nhl.setContentsMargins(0, 10, 24, 0)
+        nhl.addWidget(self.copy_norm)
+        nl.addWidget(nholder, 0, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight)
+        self.tabs.addTab(norm_page, "Normalized JSON")
         self.inspector_stack.addWidget(self.tabs)
         card.body.addWidget(self.inspector_stack, 1)
         return card
@@ -449,15 +531,22 @@ class LogExplorerView(QWidget):
     @Slot(dict)
     def apply_filters(self, filters: dict[str, Any]) -> None:
         """Inbound route (plan §3.2): {keyword?, severity?, source?, ts_from?, ts_to?, live_tail?}."""
-        blockers = [self.severity.blockSignals(True), self.source.blockSignals(True)]
+        blockers = [self.severity.blockSignals(True), self.source.blockSignals(True), self.ingest.blockSignals(True)]
         try:
             if "severity" in filters:
                 self.severity.setCurrentIndex(max(0, self.severity.findData(filters["severity"])))
             if "source" in filters:
                 self.source.setCurrentIndex(max(0, self.source.findData(filters["source"])))
+            if "ingest" in filters:
+                self.ingest.setCurrentIndex(max(0, self.ingest.findData(filters["ingest"])))
         finally:
             self.severity.blockSignals(blockers[0])
             self.source.blockSignals(blockers[1])
+            self.ingest.blockSignals(blockers[2])
+        if filters.get("time") == "all":
+            self._custom_range = None
+            self.time.setCurrentIndex(ALL_TIME_INDEX)
+            self._time_index = ALL_TIME_INDEX
         if filters.get("ts_from") is not None or filters.get("ts_to") is not None:
             self._set_custom_range(float(filters.get("ts_from") or 0.0), float(filters.get("ts_to") or time.time()))
         if filters.get("live_tail"):
@@ -475,6 +564,125 @@ class LogExplorerView(QWidget):
             if filters["keyword"]:
                 self._pause("filter applied")
         self.run_query(reset_page=True)
+
+    # ------------------------------------------------------------------ columns
+    def _visible_columns(self) -> list[int]:
+        return [c for c in range(len(COLUMNS)) if not self.table.isColumnHidden(c)]
+
+    def _apply_columns(self, cols: Any, save: bool = True) -> None:
+        want = {c for c in cols if 0 <= c < len(COLUMNS)} or set(DEFAULT_COLUMNS)
+        for c in range(len(COLUMNS)):
+            self.table.setColumnHidden(c, c not in want)
+            act = self._column_actions.get(c)
+            if act is not None:
+                act.blockSignals(True)
+                act.setChecked(c in want)
+                act.blockSignals(False)
+        if save:
+            self._save_columns()
+
+    def _toggle_column(self, col: int, on: bool) -> None:
+        if not on and len(self._visible_columns()) <= 1:         # keep at least one column
+            act = self._column_actions[col]
+            act.blockSignals(True)
+            act.setChecked(True)
+            act.blockSignals(False)
+            return
+        self.table.setColumnHidden(col, not on)
+        self._save_columns()
+
+    def _save_columns(self) -> None:
+        names = json.dumps([COLUMNS[c] for c in self._visible_columns()])
+        run_db(self.db.set_setting, COLUMNS_SETTING, names, owner=self)
+
+    def _restore_columns(self, text: str | None) -> None:
+        if not text:
+            return
+        try:
+            names = json.loads(text)
+        except ValueError:
+            return
+        cols = [COLUMNS.index(n) for n in names if isinstance(n, str) and n in COLUMNS]
+        if cols:
+            self._apply_columns(cols, save=False)
+
+    # ------------------------------------------------------------------ offline import (FR-04)
+    def _choose_import(self) -> None:
+        if self._import_job is not None:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Import Offline Logs", "", IMPORT_FILTER)
+        if not path:
+            return
+        self.import_btn.setEnabled(False)
+        self._set_import_progress(f"Checking {path.replace(chr(92), '/').rsplit('/', 1)[-1]}…", 0)
+        run_db(offline_importer.prepare_import, self.db, path, self.ctx.config.thresholds,
+               on_result=self._on_prepared, on_error=self._on_prepare_failed, owner=self)
+
+    def _on_prepare_failed(self, message: str) -> None:
+        self._import_idle()
+        show_toast(self, message.splitlines()[0].split(": ", 1)[-1], "error", 6000)
+
+    def _on_prepared(self, prep: offline_importer.Prepared) -> None:
+        if prep.error:
+            self._import_idle()
+            show_toast(self, prep.error, "error", 6000)
+            return
+        dlg = ImportSetupDialog(self, prep)
+        if not dlg.exec():
+            self._import_idle()
+            return
+        opts = offline_importer.ImportOptions(
+            path=prep.path, fmt=prep.fmt or "", sha256=prep.sha256, size=prep.size,
+            detections=dlg.detect.isChecked(), csv_mapping=dlg.mapping() or None,
+            csv_time_format=dlg.time_format(), csv_os=dlg.os_source(), actor=_import_actor())
+        job = offline_importer.ImportJob(self.db, self.ctx.config.thresholds, self.controller, opts, self)
+        job.progressed.connect(self._on_import_progress)
+        job.completed.connect(self._on_import_done)
+        job.finished.connect(job.deleteLater)
+        self._import_job = job
+        self.import_cancel.setEnabled(True)
+        self._set_import_progress(f"Reading {prep.file_name}…", 0)
+        job.start()
+
+    def _set_import_progress(self, text: str, pct: int) -> None:
+        self.import_strip.show()
+        self.import_text.setText(text)
+        self.import_bar.setValue(pct)
+        self.import_pct.setText(f"{pct}%")
+
+    @Slot(object)
+    def _on_import_progress(self, p: dict[str, Any]) -> None:
+        if p["phase"] == "reading":
+            text = (f"Reading {self._import_job.opts.path.replace(chr(92), '/').rsplit('/', 1)[-1] if self._import_job else ''}"
+                    f" — {p['processed']:,} records, {p['skipped']:,} skipped")
+        else:
+            text = f"Running detections — {p['processed']:,} / {p['imported']:,} events, {p['alerts']} alert(s)"
+        self._set_import_progress(text, int(p["percent"]))
+
+    def _cancel_import(self) -> None:
+        if self._import_job is not None:
+            self._import_job.cancel()
+            self.import_cancel.setEnabled(False)
+            self.import_text.setText("Cancelling…")
+
+    @Slot(object)
+    def _on_import_done(self, summary: dict[str, Any]) -> None:
+        self._import_job = None
+        self._import_idle()
+        bus().logs_imported.emit(summary)
+        dlg = ImportSummaryDialog(self, summary)
+        dlg.exec()
+        if dlg.choice == "logs":
+            self._clear_evidence(requery=False)
+            self.apply_filters({"ingest": "offline_import", "time": "all", "keyword": ""})
+        elif dlg.choice == "alerts":
+            self.request_alerts.emit({"time": "all", "tab": "Open"})
+        elif self._loaded:
+            self.run_query(reset_page=True)
+
+    def _import_idle(self) -> None:
+        self.import_strip.hide()
+        self.import_btn.setEnabled(True)
 
     # ------------------------------------------------------------------ alert evidence pivot (Pass 4)
     def _load_evidence(self, alert_id: int) -> None:
@@ -529,7 +737,8 @@ class LogExplorerView(QWidget):
     def _build_query(self) -> LogQuery:
         ts_from, ts_to = self._time_bounds()
         return LogQuery(keyword=self._active_keyword, severity=self.severity.currentData(),
-                        os_source=self.source.currentData(), ts_from=ts_from, ts_to=ts_to,
+                        os_source=self.source.currentData(), ingest_source=self.ingest.currentData(),
+                        ts_from=ts_from, ts_to=ts_to,
                         sort_desc=self._sort_desc, page_size=self._page_size,
                         after=self._cursors[self._page_index] if self._page_index < len(self._cursors) else None,
                         page_index=self._page_index,
@@ -537,7 +746,7 @@ class LogExplorerView(QWidget):
 
     def _filter_key(self) -> tuple[Any, ...]:
         return (self._active_keyword, self.severity.currentData(), self.source.currentData(),
-                self._time_index, self._custom_range, self._evidence)
+                self.ingest.currentData(), self._time_index, self._custom_range, self._evidence)
 
     def run_query(self, reset_page: bool = False) -> None:
         if reset_page:
@@ -568,7 +777,7 @@ class LogExplorerView(QWidget):
 
     @Slot()
     def reset_filters(self) -> None:
-        for combo, idx in ((self.severity, 0), (self.source, 0)):
+        for combo, idx in ((self.severity, 0), (self.source, 0), (self.ingest, 0)):
             combo.blockSignals(True)
             combo.setCurrentIndex(idx)
             combo.blockSignals(False)
@@ -645,7 +854,8 @@ class LogExplorerView(QWidget):
             return
         ts_from, ts_to = self._time_bounds()
         sev, src = self.severity.currentData(), self.source.currentData()
-        matching = [r for r in rows if row_matches(r, sev, src, ts_from, ts_to)]
+        ingest = self.ingest.currentData()
+        matching = [r for r in rows if row_matches(r, sev, src, ts_from, ts_to, ingest)]
         if not matching:
             return
         if self._live and self._page_index == 0 and not self._active_keyword and self._sort_desc \
@@ -800,6 +1010,10 @@ class LogExplorerView(QWidget):
         self.f_path.set(ev.file_path if has_path else "None", "value-link-mono" if has_path else "value-muted-mono")
         self.f_channel.set(ev.channel or "—", "value-mono" if ev.channel else "value-muted")
         self.raw_view.set_payload(ev.raw)
+        try:
+            self.norm_view.set_payload(ev.to_normalized_dict())
+        except Exception:  # noqa: BLE001 - a display helper must never break the inspector
+            self.norm_view.setPlainText("(this event could not be shown in the normalized schema)")
         self.scan_btn.setEnabled(has_path)
         set_prop(self.scan_btn, "variant", "accent" if has_path else "")
         self.scan_btn.setIcon(load_icon("scanner", PALETTE["primary_light"] if has_path else PALETTE["text_faint"]))

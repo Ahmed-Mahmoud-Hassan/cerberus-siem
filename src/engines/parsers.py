@@ -746,11 +746,21 @@ def _human_size(n: int) -> str:
     return f"{n / 1024 ** 3:.2f} GB"
 
 
+class PreparsedEventParser(BaseLogParser):
+    """Events validated before they were queued (remote agents): the payload already is a LogEvent."""
+
+    def parse(self, raw: RawRecord) -> LogEvent | None:
+        if not isinstance(raw.payload, LogEvent):
+            raise ParseError("'event' records must carry a LogEvent")
+        return raw.payload
+
+
 # ---------------------------------------------------------------------------------- registry
 PARSERS: dict[str, BaseLogParser] = {
     "windows": WindowsLogParser(),
     "linux": LinuxLogParser(),
     "file": FileEventParser(),
+    "event": PreparsedEventParser(),
 }
 
 

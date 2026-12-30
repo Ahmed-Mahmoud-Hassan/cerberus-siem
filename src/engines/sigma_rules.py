@@ -6,11 +6,18 @@ Supported Sigma subset
   (``product`` / ``service`` / ``category``), ``falsepositives``, ``detection``.
 * Selections: a map (every field must match), a list of maps (any map), or a list of
   strings / ``keywords`` (substring anywhere in the raw event).
-* Value modifiers: ``contains``, ``startswith``, ``endswith``, ``all``, ``re``, ``cased``,
-  ``windash``; plain values are case-insensitive exact matches with ``*`` / ``?`` globs;
-  ``null`` matches a missing or empty field.
+* Value modifiers: ``contains``, ``startswith``, ``endswith``, ``all``, ``re`` (+ ``i`` / ``m`` /
+  ``s``), ``cased``, ``windash``, ``exists``, ``cidr``, ``base64``, ``base64offset``, ``wide`` /
+  ``utf16le`` / ``utf16be`` / ``utf16``, ``gt`` / ``gte`` / ``lt`` / ``lte``; plain values are
+  case-insensitive exact matches with ``*`` / ``?`` globs; ``null`` matches a missing or empty field.
 * Conditions: ``and``, ``or``, ``not``, parentheses, ``1 of x*``, ``all of x*``,
-  ``1 of them``, ``all of them``. Aggregations (``| count()``) are rejected.
+  ``1 of them``, ``all of them``. Aggregations (``| count()``) are rejected as unsupported.
+* Correlation rules (Sigma v2): ``event_count`` and ``value_count`` with ``rules``, ``group-by``,
+  ``timespan`` and a ``gt`` / ``gte`` condition. Other correlation types are unsupported.
+
+A file is loaded as a unit: if any document in it is rejected, none of its rules load, so a
+rule never runs half-translated. Rejections are *invalid* (broken rule) or *unsupported*
+(valid Sigma that uses a feature Cerberus does not evaluate), with the file and line.
 
 ``cerberus:`` block (all optional; defaults are inferred, see ``SigmaRuleDef.inferred``)
 -----------------------------------------------------------------------------------------
@@ -22,8 +29,10 @@ Field resolution: raw event field → Sigma alias → normalized key (``LogEvent
 """
 from __future__ import annotations
 
+import base64
 import fnmatch
 import hashlib
+import ipaddress
 import json
 import re
 from collections.abc import Callable
@@ -38,7 +47,18 @@ from src.core.models import LogEvent, MitreTag
 
 LEVELS = ("informational", "low", "medium", "high", "critical")
 LEVEL_SEVERITY = {"critical": "CRITICAL", "high": "HIGH", "medium": "MEDIUM", "low": "LOW", "informational": "LOW"}
-KNOWN_MODIFIERS = {"contains", "startswith", "endswith", "all", "re", "cased", "windash", "i", "m", "s"}
+KNOWN_MODIFIERS = {"contains", "startswith", "endswith", "all", "re", "cased", "windash", "i", "m", "s",
+                   "exists", "cidr", "base64", "base64offset", "wide", "utf16le", "utf16be", "utf16",
+                   "gt", "gte", "lt", "lte"}
+# Valid Sigma modifiers that Cerberus does not evaluate → the rule is "unsupported", not "invalid".
+UNSUPPORTED_MODIFIERS = {"expand": "placeholder expansion (%name%) needs a pipeline configuration",
+                         "fieldref": "field-to-field comparison",
+                         "minute": "timestamp-part matching", "hour": "timestamp-part matching",
+                         "day": "timestamp-part matching", "week": "timestamp-part matching",
+                         "month": "timestamp-part matching", "year": "timestamp-part matching"}
+CORRELATION_TYPES = ("event_count", "value_count")
+UNSUPPORTED_CORRELATIONS = ("temporal", "temporal_ordered", "value_sum", "value_avg", "value_percentile",
+                            "value_median")
 TELEMETRY_FLAGS = ("security_log", "sysmon", "cmdline_auditing", "scriptblock_logging", "linux_syslog",
                    "file_monitor")
 
@@ -94,7 +114,19 @@ NORMALIZED_FIELDS: dict[str, str] = {
 
 
 class SigmaError(ValueError):
-    """An invalid rule. The message names the rule file and the problem."""
+    """An invalid rule. The message names the rule file and the problem; ``line`` is 1-based."""
+
+    state = "invalid"
+
+    def __init__(self, message: str, line: int | None = None) -> None:
+        super().__init__(message)
+        self.line = line
+
+
+class SigmaUnsupported(SigmaError):
+    """Valid Sigma that uses a feature Cerberus does not evaluate (aggregation, a modifier, a log source)."""
+
+    state = "unsupported"
 
 
 # ---------------------------------------------------------------------------------- event view
@@ -184,10 +216,106 @@ def _windash(value: str) -> list[str]:
     return [re.sub(r"(^|\s)-", lambda m, c=c: m.group(1) + c, value) for c in _DASHES]
 
 
+_ENCODINGS = {"wide": "utf-16-le", "utf16le": "utf-16-le", "utf16be": "utf-16-be", "utf16": "utf-16"}
+
+
+def _b64_variants(data: bytes, offset: bool) -> list[str]:
+    """``base64`` → the encoding itself; ``base64offset`` → the three variants that appear inside a
+    longer encoded string, whatever the value's byte offset (same algorithm as pySigma)."""
+    if not offset:
+        return [base64.b64encode(data).decode("ascii")]
+    starts, ends = (0, 2, 3), (None, -3, -2)
+    return [base64.b64encode(b" " * i + data).decode("ascii")[starts[i]:ends[(len(data) + i) % 3]]
+            for i in range(3)]
+
+
+def _numeric_test(values: list[Any], op: str, where: str) -> Callable[[Any], bool]:
+    nums = []
+    for v in values:
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise SigmaError(f"{where}: '{op}' needs a number, got {v!r}")
+        nums.append(float(v))
+    cmp = {"gt": lambda a, b: a > b, "gte": lambda a, b: a >= b,
+           "lt": lambda a, b: a < b, "lte": lambda a, b: a <= b}[op]
+
+    def check(value: Any) -> bool:
+        text = str(value).strip()
+        try:
+            x = float(text)
+        except ValueError:
+            try:
+                x = float(int(text, 0))          # hex values such as 0x1F4 in Windows events
+            except ValueError:
+                return False
+        return any(cmp(x, n) for n in nums)
+
+    return check
+
+
+def _cidr_test(values: list[Any], where: str) -> Callable[[Any], bool]:
+    nets = []
+    for v in values:
+        try:
+            nets.append(ipaddress.ip_network(str(v).strip(), strict=False))
+        except ValueError as exc:
+            raise SigmaError(f"{where}: bad network {v!r} for 'cidr': {exc}") from exc
+
+    def check(value: Any) -> bool:
+        try:
+            ip = ipaddress.ip_address(str(value).strip().strip("[]").split("%")[0])
+        except ValueError:
+            return False
+        return any(ip.version == n.version and ip in n for n in nets)
+
+    return check
+
+
 def _compile_value_test(values: list[Any], modifiers: list[str], where: str) -> Callable[[Any], bool]:
+    for m in modifiers:
+        if m in UNSUPPORTED_MODIFIERS:
+            raise SigmaUnsupported(f"{where}: modifier '{m}' is not supported ({UNSUPPORTED_MODIFIERS[m]})")
     unknown = [m for m in modifiers if m not in KNOWN_MODIFIERS]
     if unknown:
-        raise SigmaError(f"{where}: unsupported modifier(s) {', '.join(unknown)}")
+        raise SigmaError(f"{where}: unknown modifier(s) {', '.join(unknown)}")
+    if "exists" in modifiers:
+        if len(values) != 1 or not isinstance(values[0], bool) or len(modifiers) != 1:
+            raise SigmaError(f"{where}: 'exists' takes a single true/false value and no other modifier")
+        want = values[0]
+        return lambda value: (value not in (None, "")) == want
+    numeric = [m for m in modifiers if m in ("gt", "gte", "lt", "lte")]
+    if numeric:
+        if len(modifiers) != 1:
+            raise SigmaError(f"{where}: '{numeric[0]}' cannot be combined with other modifiers")
+        return _numeric_test(values, numeric[0], where)
+    if "cidr" in modifiers:
+        if len(modifiers) != 1:
+            raise SigmaError(f"{where}: 'cidr' cannot be combined with other modifiers")
+        return _cidr_test(values, where)
+    encodings = [m for m in modifiers if m in _ENCODINGS]
+    b64 = [m for m in modifiers if m in ("base64", "base64offset")]
+    if len(encodings) > 1 or len(b64) > 1:
+        raise SigmaError(f"{where}: conflicting encoding modifiers {', '.join(encodings + b64)}")
+    if encodings and not b64:
+        raise SigmaUnsupported(f"{where}: '{encodings[0]}' without base64 matches raw UTF-16 bytes, "
+                               "which decoded event text never contains")
+    # Each original value becomes a group of alternatives (windash / base64offset variants): a group
+    # matches if any alternative does; 'all' then requires every group, otherwise any group.
+    groups: list[list[Any]] = [[v] for v in values]
+    if b64:
+        if "re" in modifiers or "windash" in modifiers:
+            raise SigmaError(f"{where}: '{b64[0]}' cannot be combined with 're' or 'windash'")
+        if b64[0] == "base64offset" and "contains" not in modifiers:
+            raise SigmaError(f"{where}: 'base64offset' must be followed by 'contains'")
+        enc = _ENCODINGS[encodings[0]] if encodings else "utf-8"
+        groups = []
+        for v in values:
+            if v is None:
+                raise SigmaError(f"{where}: '{b64[0]}' cannot encode null")
+            # base64 text is case-sensitive; escape anything the glob tokenizer would read as a wildcard
+            groups.append([x.replace("\\", "\\\\").replace("*", "\\*").replace("?", "\\?")
+                           for x in _b64_variants(str(v).encode(enc), b64[0] == "base64offset")])
+        modifiers = [m for m in modifiers if m not in _ENCODINGS and m not in ("base64", "base64offset")]
+        modifiers.append("cased")
     want_all = "all" in modifiers
     cased = "cased" in modifiers
     if "re" in modifiers:
@@ -198,52 +326,55 @@ def _compile_value_test(values: list[Any], modifiers: list[str], where: str) -> 
             flags |= re.MULTILINE
         if "s" in modifiers:
             flags |= re.DOTALL
-        pats = []
+        test_groups: list[list[Callable[[str], bool] | None]] = []
         for v in values:
             try:
-                pats.append(re.compile(str(v), flags))
+                pat = re.compile(str(v), flags)
             except re.error as exc:
                 raise SigmaError(f"{where}: bad regular expression {v!r}: {exc}") from exc
-        tests = [lambda s, p=p: p.search(s) is not None for p in pats]
+            test_groups.append([lambda s, p=pat: p.search(s) is not None])
     else:
-        expanded: list[Any] = []
-        for v in values:
-            expanded.extend(_windash(str(v)) if "windash" in modifiers and v is not None else [v])
-        tests = []
-        for v in expanded:
-            if v is None:
-                tests.append(None)
-                continue
-            toks = _tokens(str(v))
-            if "contains" in modifiers:
-                toks = [_WILD, *toks, _WILD]
-            elif "startswith" in modifiers:
-                toks = [*toks, _WILD]
-            elif "endswith" in modifiers:
-                toks = [_WILD, *toks]
-            if any(t is _WILD or t is _ONE for t in toks):
-                rx = _token_regex(toks, cased)
-                tests.append(lambda s, rx=rx: rx.match(s) is not None)
-            elif cased:
-                tests.append(lambda s, t="".join(toks): s == t)
-            else:
-                low = "".join(toks).lower()
-                tests.append(lambda s, low=low: s.lower() == low)
+        test_groups = []
+        for group in groups:
+            alts: list[Callable[[str], bool] | None] = []
+            for v in group:
+                for variant in (_windash(str(v)) if "windash" in modifiers and v is not None else [v]):
+                    alts.append(None if variant is None else _string_test(variant, modifiers, cased))
+            test_groups.append(alts)
+
+    def group_hit(alts: list[Callable[[str], bool] | None], value: Any) -> bool:
+        for t in alts:
+            if t is None:                       # 'null': field absent or empty
+                if value in (None, ""):
+                    return True
+            elif value not in (None, "") and t(str(value)):
+                return True
+        return False
 
     def check(value: Any) -> bool:
-        results = []
-        for t in tests:
-            if t is None:                       # 'null': field absent or empty
-                results.append(value in (None, ""))
-            else:
-                results.append(value not in (None, "") and t(str(value)))
-            if want_all and not results[-1]:
-                return False
-            if not want_all and results[-1]:
-                return True
-        return want_all and bool(results)
+        if want_all:
+            return bool(test_groups) and all(group_hit(g, value) for g in test_groups)
+        return any(group_hit(g, value) for g in test_groups)
 
     return check
+
+
+def _string_test(v: Any, modifiers: list[str], cased: bool) -> Callable[[str], bool]:
+    toks = _tokens(str(v))
+    if "contains" in modifiers:
+        toks = [_WILD, *toks, _WILD]
+    elif "startswith" in modifiers:
+        toks = [*toks, _WILD]
+    elif "endswith" in modifiers:
+        toks = [_WILD, *toks]
+    if any(t is _WILD or t is _ONE for t in toks):
+        rx = _token_regex(toks, cased)
+        return lambda s: rx.match(s) is not None
+    if cased:
+        t = "".join(toks)
+        return lambda s: s == t
+    low = "".join(toks).lower()
+    return lambda s: s.lower() == low
 
 
 def _compile_map(sel: dict[str, Any], where: str) -> Matcher:
@@ -303,7 +434,8 @@ def _tokenize(cond: str, where: str) -> list[str]:
         while pos < len(cond) and cond[pos].isspace():
             pos += 1
     if "|" in out:
-        raise SigmaError(f"{where}: aggregation conditions ('| count()' …) are not supported")
+        raise SigmaUnsupported(f"{where}: aggregation conditions ('| count()' …) are not supported; "
+                               "use a correlation rule instead")
     return out
 
 
@@ -377,7 +509,8 @@ def compile_condition(cond: str, selections: dict[str, Matcher], where: str) -> 
     if not text:
         raise SigmaError(f"{where}: empty condition")
     if "|" in text:
-        raise SigmaError(f"{where}: aggregation conditions ('| count()' …) are not supported")
+        raise SigmaUnsupported(f"{where}: aggregation conditions ('| count()' …) are not supported; "
+                               "use a correlation rule instead")
     synth: dict[str, Matcher] = dict(selections)
     counter = [0]
     refs_from_of: set[str] = set()
@@ -403,7 +536,7 @@ def compile_condition(cond: str, selections: dict[str, Matcher], where: str) -> 
     text = re.sub(r"\b(1|all|any)\s+of\s+([\w*]+)", of_repl, text)
     tokens = _tokenize(text, where)
     if any(t in ("of",) for t in tokens):
-        raise SigmaError(f"{where}: only '1 of' and 'all of' quantifiers are supported")
+        raise SigmaUnsupported(f"{where}: only '1 of' and 'all of' quantifiers are supported")
     parser = _CondParser(tokens, synth, where)
     matcher = parser.parse()
     refs = {r for r in parser.refs if not r.startswith("_of")} | refs_from_of
@@ -438,6 +571,9 @@ class SigmaRuleDef:
     raise_level: tuple[Matcher, str] | None = None
     inferred: list[str] = field(default_factory=list)   # which settings were defaulted (for the inspector)
     builtin: bool = False
+    name: str = ""                 # Sigma 'name': how correlation rules refer to this rule
+    generate: bool = True          # False when only a loaded correlation uses it (Sigma 'generate')
+    line: int = 1                  # first line of this rule's document in its file
 
     @property
     def severity(self) -> str:
@@ -445,6 +581,52 @@ class SigmaRuleDef:
 
     def matches(self, view: EventView) -> bool:
         return self.matcher(view)
+
+
+@dataclass(slots=True)
+class SigmaCorrelationDef:
+    """A Sigma v2 correlation rule (``event_count`` / ``value_count``) over base rules."""
+    path: str
+    sigma_id: str
+    title: str
+    description: str
+    level: str
+    status: str
+    tags: list[str]
+    mitre: list[MitreTag]
+    unknown_techniques: list[str]
+    falsepositives: list[str]
+    rule_id: str
+    alert_title: str
+    category: str
+    requires: list[str]
+    dedup_key: str
+    cooldown_seconds: int
+    summary_template: str
+    guidance_what: str
+    guidance_steps: list[str]
+    type: str
+    rule_refs: list[str]
+    group_by: list[str]
+    timespan_s: int
+    op: str                        # 'gt' / 'gte'
+    threshold: int
+    value_field: str | None
+    generate: bool
+    inferred: list[str] = field(default_factory=list)
+    builtin: bool = False
+    name: str = ""
+    line: int = 1
+    base_rule_ids: list[str] = field(default_factory=list)   # filled in when references are resolved
+    requires_explicit: bool = False
+    refs_line: int | None = None   # line of correlation.rules (for reference errors)
+
+    @property
+    def severity(self) -> str:
+        return LEVEL_SEVERITY[self.level]
+
+    def threshold_met(self, n: int) -> bool:
+        return n > self.threshold if self.op == "gt" else n >= self.threshold
 
 
 def _infer_requires(logsource: dict[str, str]) -> list[str]:
@@ -475,15 +657,17 @@ def _dispatch_for(logsource: dict[str, str], where: str) -> list[tuple[str | Non
         return [("Linux", None, None)]
     if category:
         if category not in _CATEGORY_DISPATCH:
-            raise SigmaError(f"{where}: unsupported logsource category {category!r}")
+            raise SigmaUnsupported(f"{where}: logsource.category: {category!r} events are not collected "
+                                   f"(supported: {', '.join(sorted(_CATEGORY_DISPATCH))})")
         return list(_CATEGORY_DISPATCH[category])
     if service:
         if service not in _SERVICE_CHANNEL:
-            raise SigmaError(f"{where}: unsupported logsource service {service!r}")
+            raise SigmaUnsupported(f"{where}: logsource.service: {service!r} is not collected "
+                                   f"(supported: {', '.join(sorted(_SERVICE_CHANNEL))})")
         return [("Windows", _SERVICE_CHANNEL[service], None)]
     if product in ("windows", ""):
         return [("Windows", None, None)]
-    raise SigmaError(f"{where}: unsupported logsource product {product!r}")
+    raise SigmaUnsupported(f"{where}: logsource.product: {product!r} is not supported (windows or linux)")
 
 
 def _narrow_by_event_id(dispatch: list[tuple[str | None, str | None, str | None]], detection: dict[str, Any],
@@ -551,7 +735,7 @@ def parse_rule(doc: Any, path: str, builtin: bool = False) -> SigmaRuleDef:
     condition = detection["condition"]
     if isinstance(condition, list):
         if len(condition) != 1:
-            raise SigmaError(f"{name}: only one condition is supported")
+            raise SigmaUnsupported(f"{name}: condition: a list of several conditions is not supported")
         condition = condition[0]
     condition = str(condition)
     selections = {}
@@ -563,6 +747,33 @@ def parse_rule(doc: Any, path: str, builtin: bool = False) -> SigmaRuleDef:
         raise SigmaError(f"{name}: detection has no selections")
     matcher, _refs = compile_condition(condition, selections, f"{name}: condition")
 
+    meta = _common_meta(doc, name, title)
+    c = _cerberus_block(doc, name, meta, _infer_requires(logsource),
+                        default_summary=f"{title} on {{host}}" + "{by_user}")
+    raise_level = None
+    rl = c["ext"].get("raise_level")
+    if rl:
+        if not isinstance(rl, dict) or "condition" not in rl or "level" not in rl:
+            raise SigmaError(f"{name}: cerberus.raise_level needs 'condition' and 'level'")
+        rl_level = str(rl["level"]).lower()
+        if rl_level not in LEVELS:
+            raise SigmaError(f"{name}: cerberus.raise_level.level {rl_level!r} is not a Sigma level")
+        rl_matcher, _ = compile_condition(str(rl["condition"]), selections, f"{name}: cerberus.raise_level")
+        raise_level = (rl_matcher, rl_level)
+
+    dispatch = _narrow_by_event_id(_dispatch_for(logsource, name), detection, condition)
+    return SigmaRuleDef(
+        path=str(path), sigma_id=meta["sigma_id"], title=title, description=meta["description"], level=level,
+        status=meta["status"], logsource=logsource, tags=meta["tags"], mitre=meta["mitre"],
+        unknown_techniques=meta["unknown"], falsepositives=meta["falsepositives"], rule_id=c["rule_id"],
+        alert_title=c["alert_title"], category=c["category"], requires=c["requires"],
+        dedup_key=c["dedup_key"], cooldown_seconds=c["cooldown"], summary_template=c["summary"],
+        guidance_what=c["what"], guidance_steps=c["steps"], dispatch=dispatch, matcher=matcher,
+        raise_level=raise_level, inferred=c["inferred"], builtin=builtin, name=str(doc.get("name") or "").strip(),
+    )
+
+
+def _common_meta(doc: dict[str, Any], name: str, title: str) -> dict[str, Any]:
     sigma_id = str(doc.get("id") or "").strip()
     if not sigma_id:
         sigma_id = hashlib.sha1(f"{title}|{name}".encode()).hexdigest()[:32]
@@ -572,9 +783,17 @@ def parse_rule(doc: Any, path: str, builtin: bool = False) -> SigmaRuleDef:
         if re.match(r"attack\.t\d", low) and not re.fullmatch(r"attack\.t\d{4}(\.\d{3})?", low):
             raise SigmaError(f"{name}: malformed ATT&CK technique tag {t!r} (expected attack.tNNNN or attack.tNNNN.NNN)")
     tech_tags, unknown = mitre.tags_from_sigma(tags)
-    falsepositives = _as_str_list(doc.get("falsepositives"))
-    description = str(doc.get("description") or "").strip()
+    return {"sigma_id": sigma_id, "tags": tags, "mitre": tech_tags, "unknown": unknown,
+            "falsepositives": _as_str_list(doc.get("falsepositives")),
+            "description": str(doc.get("description") or "").strip(),
+            "status": str(doc.get("status") or "experimental"), "title": title}
 
+
+def _cerberus_block(doc: dict[str, Any], name: str, meta: dict[str, Any], default_requires: list[str],
+                    default_summary: str, default_dedup: str = "{rule_id}|{host}|{user}") -> dict[str, Any]:
+    """The optional ``cerberus:`` block, with inferred defaults recorded in ``inferred``."""
+    title, tags, tech_tags = meta["title"], meta["tags"], meta["mitre"]
+    description, falsepositives, sigma_id = meta["description"], meta["falsepositives"], meta["sigma_id"]
     ext = doc.get("cerberus") or {}
     if not isinstance(ext, dict):
         raise SigmaError(f"{name}: 'cerberus' must be a mapping")
@@ -596,7 +815,7 @@ def parse_rule(doc: Any, path: str, builtin: bool = False) -> SigmaRuleDef:
     if "requires" in ext:
         requires = _as_str_list(ext.get("requires"))
     else:
-        requires = _infer_requires(logsource)
+        requires = list(default_requires)
         inferred.append("requires")
     for r in requires:
         for flag in r.split("|"):
@@ -605,7 +824,7 @@ def parse_rule(doc: Any, path: str, builtin: bool = False) -> SigmaRuleDef:
     dedup = ext.get("dedup") or {}
     if not isinstance(dedup, dict):
         raise SigmaError(f"{name}: cerberus.dedup must be a mapping")
-    dedup_key = str(dedup.get("key") or "{rule_id}|{host}|{user}")
+    dedup_key = str(dedup.get("key") or default_dedup)
     cooldown = dedup.get("cooldown_seconds", 300)
     if not isinstance(cooldown, int) or cooldown < 0:
         raise SigmaError(f"{name}: cerberus.dedup.cooldown_seconds must be a whole number ≥ 0")
@@ -613,7 +832,7 @@ def parse_rule(doc: Any, path: str, builtin: bool = False) -> SigmaRuleDef:
         inferred.append("dedup")
     summary = ext.get("summary")
     if not summary:
-        summary = f"{title} on {{host}}" + "{by_user}"
+        summary = default_summary
         inferred.append("summary")
     guidance = ext.get("guidance") or {}
     if not isinstance(guidance, dict):
@@ -624,69 +843,328 @@ def parse_rule(doc: Any, path: str, builtin: bool = False) -> SigmaRuleDef:
         steps = [f"Check whether this is expected: {fp}" for fp in falsepositives]
     if "guidance" not in ext:
         inferred.append("guidance")
-    raise_level = None
-    rl = ext.get("raise_level")
-    if rl:
-        if not isinstance(rl, dict) or "condition" not in rl or "level" not in rl:
-            raise SigmaError(f"{name}: cerberus.raise_level needs 'condition' and 'level'")
-        rl_level = str(rl["level"]).lower()
-        if rl_level not in LEVELS:
-            raise SigmaError(f"{name}: cerberus.raise_level.level {rl_level!r} is not a Sigma level")
-        rl_matcher, _ = compile_condition(str(rl["condition"]), selections, f"{name}: cerberus.raise_level")
-        raise_level = (rl_matcher, rl_level)
+    return {"ext": ext, "inferred": inferred, "rule_id": rule_id, "category": str(category),
+            "requires": requires, "dedup_key": dedup_key, "cooldown": int(cooldown), "summary": str(summary),
+            "what": what, "steps": steps, "alert_title": str(ext.get("title") or title),
+            "requires_explicit": "requires" in ext}
 
-    dispatch = _narrow_by_event_id(_dispatch_for(logsource, name), detection, condition)
-    return SigmaRuleDef(
-        path=str(path), sigma_id=sigma_id, title=title, description=description, level=level,
-        status=str(doc.get("status") or "experimental"), logsource=logsource, tags=tags, mitre=tech_tags,
-        unknown_techniques=unknown, falsepositives=falsepositives, rule_id=rule_id,
-        alert_title=str(ext.get("title") or title), category=str(category), requires=requires,
-        dedup_key=dedup_key, cooldown_seconds=int(cooldown), summary_template=str(summary),
-        guidance_what=what, guidance_steps=steps, dispatch=dispatch, matcher=matcher, raise_level=raise_level,
-        inferred=inferred, builtin=builtin,
+
+_TIMESPAN_RE = re.compile(r"^\s*(\d+)\s*([smhd])\s*$")
+
+
+def _parse_timespan(value: Any, where: str) -> int:
+    m = _TIMESPAN_RE.match(str(value))
+    if not m:
+        raise SigmaError(f"{where}: timespan {value!r} must look like 30s, 10m, 1h or 1d")
+    seconds = int(m.group(1)) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)]
+    if not 1 <= seconds <= 7 * 86400:
+        raise SigmaUnsupported(f"{where}: timespan {value!r} is outside the supported 1 s – 7 d range")
+    return seconds
+
+
+def parse_correlation(doc: dict[str, Any], path: str, builtin: bool = False) -> SigmaCorrelationDef:
+    """Validate one Sigma correlation document. Raises :class:`SigmaError` naming ``path``."""
+    name = Path(path).name
+    if "title" not in doc:
+        raise SigmaError(f"{name}: missing required key 'title'")
+    if "detection" in doc:
+        raise SigmaError(f"{name}: a rule cannot have both 'detection' and 'correlation'")
+    title = str(doc["title"]).strip()
+    level = str(doc.get("level", "medium")).strip().lower()
+    if level not in LEVELS:
+        raise SigmaError(f"{name}: unknown level {level!r} (use {', '.join(LEVELS)})")
+    corr = doc["correlation"]
+    if not isinstance(corr, dict):
+        raise SigmaError(f"{name}: correlation must be a mapping")
+    ctype = str(corr.get("type") or "").strip()
+    if ctype in UNSUPPORTED_CORRELATIONS:
+        raise SigmaUnsupported(f"{name}: correlation.type: '{ctype}' correlations are not supported "
+                               f"(supported: {', '.join(CORRELATION_TYPES)})")
+    if ctype not in CORRELATION_TYPES:
+        raise SigmaError(f"{name}: correlation.type: unknown correlation type {ctype!r}")
+    if corr.get("aliases"):
+        raise SigmaUnsupported(f"{name}: correlation.aliases: field aliases across rules are not supported")
+    refs = _as_str_list(corr.get("rules"))
+    if not refs:
+        raise SigmaError(f"{name}: correlation.rules: list at least one base rule (by name or id)")
+    group_by = _as_str_list(corr.get("group-by"))
+    if "timespan" not in corr:
+        raise SigmaError(f"{name}: correlation.timespan: missing (for example 10m)")
+    timespan = _parse_timespan(corr["timespan"], f"{name}: correlation.timespan")
+    cond = corr.get("condition")
+    if not isinstance(cond, dict):
+        raise SigmaError(f"{name}: correlation.condition: expected a mapping such as {{gte: 5}}")
+    ops = [k for k in cond if k in ("gt", "gte", "lt", "lte", "eq", "neq")]
+    if len(ops) != 1:
+        raise SigmaError(f"{name}: correlation.condition: give exactly one of gt, gte, lt, lte, eq, neq")
+    op = ops[0]
+    if op not in ("gt", "gte"):
+        raise SigmaUnsupported(f"{name}: correlation.condition: '{op}' is not supported on a live stream "
+                               "(only gt / gte, which can fire as soon as the threshold is reached)")
+    threshold = cond[op]
+    if isinstance(threshold, bool) or not isinstance(threshold, int) or threshold < 1:
+        raise SigmaError(f"{name}: correlation.condition.{op}: expected a whole number ≥ 1")
+    value_field = cond.get("field")
+    if ctype == "value_count":
+        if not value_field:
+            raise SigmaError(f"{name}: correlation.condition.field: value_count needs the field to count")
+        value_field = str(value_field)
+    elif value_field:
+        raise SigmaError(f"{name}: correlation.condition.field: only value_count takes a field")
+    extra = [k for k in cond if k not in (op, "field")]
+    if extra:
+        raise SigmaError(f"{name}: correlation.condition: unexpected key(s) {', '.join(map(str, extra))}")
+    generate = corr.get("generate", doc.get("generate", False))
+    if not isinstance(generate, bool):
+        raise SigmaError(f"{name}: correlation.generate must be true or false")
+
+    meta = _common_meta(doc, name, title)
+    what = f"{threshold if op == 'gte' else threshold + 1}+ " + (
+        f"distinct {value_field} values" if ctype == "value_count" else "matching events")
+    c = _cerberus_block(doc, name, meta, [], default_summary=f"{title}: {{count}} {what.split(' ', 1)[1]}"
+                        f"{{for_group}} within {{window}}", default_dedup="{rule_id}|{group}")
+    return SigmaCorrelationDef(
+        path=str(path), sigma_id=meta["sigma_id"], title=title, description=meta["description"], level=level,
+        status=meta["status"], tags=meta["tags"], mitre=meta["mitre"], unknown_techniques=meta["unknown"],
+        falsepositives=meta["falsepositives"], rule_id=c["rule_id"], alert_title=c["alert_title"],
+        category=c["category"], requires=c["requires"], dedup_key=c["dedup_key"], cooldown_seconds=c["cooldown"],
+        summary_template=c["summary"], guidance_what=c["what"], guidance_steps=c["steps"], type=ctype,
+        rule_refs=refs, group_by=group_by, timespan_s=timespan, op=op, threshold=int(threshold),
+        value_field=value_field, generate=generate, inferred=c["inferred"], builtin=builtin,
+        name=str(doc.get("name") or "").strip(), requires_explicit=c["requires_explicit"],
     )
 
 
-def load_rule_text(text: str, path: str, builtin: bool = False) -> list[SigmaRuleDef]:
-    """One file may hold several YAML documents (each a rule)."""
+AnyRuleDef = SigmaRuleDef | SigmaCorrelationDef
+
+
+def _line_maps(text: str) -> list[dict[tuple[str, ...], int]]:
+    """Per YAML document: key path → 1-based line, used to point errors at a line."""
+    maps: list[dict[tuple[str, ...], int]] = []
+
+    def walk(node: Any, prefix: tuple[str, ...], out: dict[tuple[str, ...], int]) -> None:
+        if isinstance(node, yaml.MappingNode):
+            for k, v in node.value:
+                key = prefix + (str(k.value),)
+                out.setdefault(key, k.start_mark.line + 1)
+                walk(v, key, out)
+        elif isinstance(node, yaml.SequenceNode):
+            for i, v in enumerate(node.value):
+                key = prefix + (str(i),)
+                out.setdefault(key, v.start_mark.line + 1)
+                walk(v, key, out)
+
     try:
-        docs = [d for d in yaml.safe_load_all(text) if d is not None]
+        for node in yaml.compose_all(text):
+            if node is None:
+                continue
+            m: dict[tuple[str, ...], int] = {(): node.start_mark.line + 1}
+            walk(node, (), m)
+            maps.append(m)
+    except yaml.YAMLError:
+        pass
+    return maps
+
+
+def _guess_line(message: str, lmap: dict[tuple[str, ...], int]) -> int | None:
+    """'file.yml: detection.sel[0].CommandLine|re: bad …' → the line of the deepest key named."""
+    m = re.match(r"^[^:]+:\s*([\w.\[\]|\-*]+):", message)
+    if not m:
+        return None
+    parts: list[str] = []
+    for seg in m.group(1).split("."):
+        for name, idx in re.findall(r"([^\[\]]+)|\[(\d+)\]", seg):
+            parts.append(name or idx)
+    for prefix in ((), ("detection",)):
+        path = prefix + tuple(parts)
+        while path:
+            if path in lmap:
+                return lmap[path]
+            path = path[:-1]
+    return None
+
+
+def load_rule_text(text: str, path: str, builtin: bool = False) -> list[AnyRuleDef]:
+    """One file may hold several YAML documents (each a rule or a correlation). All or nothing:
+    the first rejected document raises, and none of the file's rules load."""
+    fname = Path(path).name
+    try:
+        docs = list(yaml.safe_load_all(text))
     except yaml.YAMLError as exc:
-        raise SigmaError(f"{Path(path).name}: invalid YAML: {exc}") from exc
-    if not docs:
-        raise SigmaError(f"{Path(path).name}: file is empty")
-    return [parse_rule(d, path, builtin) for d in docs]
+        mark = getattr(exc, "problem_mark", None) or getattr(exc, "context_mark", None)
+        problem = getattr(exc, "problem", None) or str(exc).splitlines()[0]
+        raise SigmaError(f"{fname}: invalid YAML: {problem}",
+                         line=mark.line + 1 if mark is not None else None) from exc
+    maps = _line_maps(text)
+    out: list[AnyRuleDef] = []
+    real = [(i, d) for i, d in enumerate(docs) if d is not None]
+    if not real:
+        raise SigmaError(f"{fname}: file is empty", line=1)
+    # Sigma "collections": a document holding only 'action: global' etc. is not supported
+    for n, (i, d) in enumerate(real):
+        lmap = maps[n] if n < len(maps) else {}
+        try:
+            if isinstance(d, dict) and "action" in d:
+                raise SigmaUnsupported(f"{fname}: action: rule collections ('action: {d.get('action')}') are "
+                                       "not supported; split them into one rule per document")
+            if isinstance(d, dict) and "correlation" in d:
+                rule: AnyRuleDef = parse_correlation(d, path, builtin)
+            else:
+                rule = parse_rule(d, path, builtin)
+        except SigmaError as exc:
+            if exc.line is None:
+                exc.line = _guess_line(str(exc), lmap) or lmap.get(())
+            raise
+        rule.line = lmap.get((), 1)
+        if isinstance(rule, SigmaCorrelationDef):
+            rule.refs_line = lmap.get(("correlation", "rules"), rule.line)
+        out.append(rule)
+    return out
+
+
+@dataclass(slots=True)
+class FileEntry:
+    """One loaded rule, or one rejected file (``rule_id`` None)."""
+    path: str
+    builtin: bool
+    state: str                     # loaded / invalid / unsupported
+    rule_id: str | None = None
+    title: str | None = None
+    error: str | None = None
+    line: int | None = None
 
 
 @dataclass(slots=True)
 class LoadReport:
     rules: list[SigmaRuleDef] = field(default_factory=list)
+    correlations: list[SigmaCorrelationDef] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    entries: list[FileEntry] = field(default_factory=list)
+
+    def counts(self) -> dict[str, int]:
+        out = {"loaded": 0, "invalid": 0, "unsupported": 0}
+        for e in self.entries:
+            out[e.state] = out.get(e.state, 0) + 1
+        return out
+
+
+def _rule_files(d: Path) -> list[Path]:
+    return sorted((p for p in d.rglob("*") if p.suffix.lower() in (".yml", ".yaml") and p.is_file()),
+                  key=lambda p: str(p.relative_to(d)).lower())
+
+
+def _reject(report: LoadReport, path: Path, builtin: bool, exc: SigmaError | str, line: int | None = None,
+            state: str = "invalid") -> None:
+    msg = str(exc)
+    if isinstance(exc, SigmaError):
+        state, line = exc.state, exc.line
+    where = f" (line {line})" if line else ""
+    report.errors.append(f"{msg}{where}")
+    report.entries.append(FileEntry(str(path), builtin, state, error=msg, line=line))
+
+
+def _disambiguate_inferred_ids(parsed: list[tuple[Path, bool, list[AnyRuleDef]]]) -> None:
+    """Derived ids use the first 8 characters of the Sigma id, and public rule sets reuse id prefixes
+    (e.g. ``7e9cf7b6-e827-11ed-…`` twice). Where different Sigma ids share a derived id, each gets a
+    short hash of its full id appended, so the result never depends on load order."""
+    owners: dict[str, set[str]] = {}
+    for _p, _b, rules in parsed:
+        for r in rules:
+            if "rule_id" in r.inferred and r.sigma_id:
+                owners.setdefault(r.rule_id, set()).add(r.sigma_id.lower())
+    for _p, _b, rules in parsed:
+        for r in rules:
+            if "rule_id" in r.inferred and len(owners.get(r.rule_id, ())) > 1:
+                r.rule_id = f"{r.rule_id}_{hashlib.sha1(r.sigma_id.lower().encode()).hexdigest()[:4].upper()}"
 
 
 def load_rule_dirs(dirs: list[tuple[Path, bool]]) -> LoadReport:
-    """Load every ``*.yml`` / ``*.yaml`` under the given (dir, builtin) pairs. Bad files are reported,
-    never raised; duplicate rule ids keep the first (built-in dirs are listed first)."""
+    """Load every ``*.yml`` / ``*.yaml`` under the given (dir, builtin) pairs, recursively. Bad files are
+    reported, never raised; duplicate rule ids keep the first (built-in dirs are listed first).
+    Correlations are resolved against every loaded base rule; a correlation whose references
+    don't resolve rejects its whole file."""
     report = LoadReport()
     seen: set[str] = set()
+    parsed: list[tuple[Path, bool, list[AnyRuleDef]]] = []
     for d, builtin in dirs:
         if not d.is_dir():
             continue
-        for p in sorted([*d.glob("*.yml"), *d.glob("*.yaml")]):
+        for p in _rule_files(d):
             try:
-                rules = load_rule_text(p.read_text(encoding="utf-8"), str(p), builtin)
+                parsed.append((p, builtin, load_rule_text(p.read_text(encoding="utf-8"), str(p), builtin)))
             except (OSError, UnicodeDecodeError) as exc:
-                report.errors.append(f"{p.name}: {exc}")
-                continue
+                _reject(report, p, builtin, f"{p.name}: cannot read file: {exc}")
             except SigmaError as exc:
-                report.errors.append(str(exc))
+                _reject(report, p, builtin, exc)
+    _disambiguate_inferred_ids(parsed)
+    per_file: list[tuple[Path, bool, list[AnyRuleDef]]] = []
+    for p, builtin, rules in parsed:
+        dup = next((r.rule_id for r in rules if r.rule_id in seen), None)
+        if dup is None:
+            ids = [r.rule_id for r in rules]
+            dup = next((i for i in ids if ids.count(i) > 1), None)
+        if dup is not None:
+            _reject(report, p, builtin, f"{p.name}: rule_id {dup} is already used by another rule "
+                                        "(set a different cerberus.rule_id)", line=1)
+            continue
+        seen.update(r.rule_id for r in rules)
+        per_file.append((p, builtin, rules))
+
+    # resolve correlation references (by Sigma name, id or rule_id), file by file
+    bases = {}
+    for _p, _b, rules in per_file:
+        for r in rules:
+            if isinstance(r, SigmaRuleDef):
+                for key in {r.name, r.sigma_id, r.rule_id} - {""}:
+                    bases.setdefault(key, r)
+    corr_keys = {key for _p, _b, rules in per_file for r in rules if isinstance(r, SigmaCorrelationDef)
+                 for key in {r.name, r.sigma_id, r.rule_id} - {""}}
+    accepted: list[tuple[Path, bool, list[AnyRuleDef]]] = []
+    for p, builtin, rules in per_file:
+        problem: SigmaError | None = None
+        for r in rules:
+            if not isinstance(r, SigmaCorrelationDef):
                 continue
-            for r in rules:
-                if r.rule_id in seen:
-                    report.errors.append(f"{p.name}: duplicate rule_id {r.rule_id} (skipped)")
-                    continue
-                seen.add(r.rule_id)
+            resolved = []
+            for ref in r.rule_refs:
+                if ref in corr_keys:
+                    problem = SigmaUnsupported(f"{p.name}: correlation.rules: '{ref}' is a correlation; "
+                                               "chained correlations are not supported", line=r.refs_line or r.line)
+                    break
+                base = bases.get(ref)
+                if base is None:
+                    problem = SigmaError(f"{p.name}: correlation.rules: no loaded rule named or with id "
+                                         f"'{ref}'", line=r.refs_line or r.line)
+                    break
+                resolved.append(base)
+            if problem:
+                break
+            r.base_rule_ids = [b.rule_id for b in resolved]
+            if not r.requires_explicit:
+                req: list[str] = []
+                for b in resolved:
+                    req.extend(x for x in b.requires if x not in req)
+                r.requires = req
+        if problem is not None:
+            _reject(report, p, builtin, problem)
+            continue
+        accepted.append((p, builtin, rules))
+
+    loaded_corrs = [r for _p, _b, rules in accepted for r in rules if isinstance(r, SigmaCorrelationDef)]
+    referenced = {bid: [] for c in loaded_corrs for bid in c.base_rule_ids}
+    for c in loaded_corrs:
+        for bid in c.base_rule_ids:
+            referenced[bid].append(c)
+    for p, builtin, rules in accepted:
+        for r in rules:
+            if isinstance(r, SigmaRuleDef):
+                users = referenced.get(r.rule_id)
+                if users:   # a building block alerts on its own only if a correlation asks for it
+                    r.generate = any(c.generate for c in users)
                 report.rules.append(r)
+            else:
+                report.correlations.append(r)
+            report.entries.append(FileEntry(str(p), builtin, "loaded", r.rule_id, r.title, line=r.line))
     return report
 
 
@@ -695,10 +1173,11 @@ class _SafeFields(dict):
         return "unknown"
 
 
-def render_template(template: str, view: EventView, rule: SigmaRuleDef) -> str:
+def render_template(template: str, view: EventView, rule: AnyRuleDef, extra: dict[str, Any] | None = None) -> str:
     ev = view.ev
     user = ev.username
-    fields = _SafeFields(
+    fields = _SafeFields(**(extra or {}))
+    fields.update(
         rule_id=rule.rule_id, title=rule.title, host=ev.host or "unknown host", user=user or "unknown",
         by_user=f" by {user}" if user else "", src_ip=ev.source_ip if ev.source_ip not in (None, "Local") else "local",
         command_line=_clip(ev.command_line or ev.process or "", 120), file_path=ev.file_path or "unknown",

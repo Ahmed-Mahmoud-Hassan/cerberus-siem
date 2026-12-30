@@ -33,6 +33,28 @@ FLAG_LABELS = {
 }
 
 
+# How an analyst turns each source on (Settings → Collection; the coverage page reuses it).
+FLAG_HOWTO = {
+    "security_log": "Run Cerberus as Administrator: Windows only lets administrators read the Security log.",
+    "sysmon": "Install Sysinternals Sysmon with a configuration file (sysmon64 -accepteula -i config.xml).",
+    "cmdline_auditing": "Enable 'Audit Process Creation' and 'Include command line in process creation events' "
+                        "in Group Policy, then run Cerberus as Administrator.",
+    "scriptblock_logging": "Enable 'Turn on PowerShell Script Block Logging' in Group Policy "
+                           "(Administrative Templates → Windows Components → Windows PowerShell).",
+    "linux_syslog": "Make /var/log/auth.log (or /var/log/secure) readable by the account running Cerberus.",
+    "file_monitor": "Add at least one existing folder under Temp Folder Watch Paths.",
+}
+PARTIAL_NOTE = {
+    "scriptblock_logging": "Only suspicious script blocks are logged by default; enable full logging in "
+                           "Group Policy to see every script.",
+}
+
+
+def flag_applies(flag: str) -> bool:
+    """False for the other platform's sources (Linux syslog on Windows, Windows logs on Linux)."""
+    return flag not in _OTHER_PLATFORM
+
+
 def _can_read_channel(channel: str) -> bool:
     try:
         import win32evtlog  # type: ignore[import-not-found]

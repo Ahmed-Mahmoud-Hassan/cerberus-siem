@@ -683,6 +683,10 @@ class DashboardView(QWidget):
     @Slot(object)
     def _on_alert_created(self, alert: dict[str, Any]) -> None:
         t0 = time.perf_counter()
+        if alert.get("origin") == "import":
+            # Historical alerts from an offline import: no pulse, no live-feed highlight; just refresh.
+            self._debounce.start()
+            return
         if alert.get("severity") == "CRITICAL":
             self.kpi_critical.pulse()                         # same event-loop turn (US-PERF-05)
             k = self._kpis

@@ -7,11 +7,12 @@ Built with Python, PySide6 (Qt) and [YARA-X](https://github.com/VirusTotal/yara-
 ## Features
 
 - **Dashboard:** log volume and alert trends, alerts by category, and a live alert feed with one-click triage.
-- **Log Explorer:** full-text search over ingested logs, live tail, parsed and raw views of each event, and escalation of any event to an incident.
+- **Log Explorer:** full-text search over ingested logs, live tail, parsed, raw and normalized-JSON views of each event, a choice of visible columns (remembered between runs), and escalation of any event to an incident.
 - **File Scanner:** queue files or folders and scan them with YARA rules and a SHA-256 blocklist. Results can be exported as PDF reports.
-- **Alerts:** a queue of open, in-progress and resolved incidents with filters, bulk actions and CSV/PDF export.
-- **Investigation:** a case view with the alert's timeline, related logs, analyst notes and resolution.
-- **Settings:** detection thresholds, YARA rule management with syntax checking, and database retention and cleanup.
+- **Alerts:** a queue of open, in-progress and resolved incidents with filters (including ATT&CK tactic and technique), CSV/PDF export, and grouping of several alerts into one incident case.
+- **Investigation:** a case view with the timeline of every linked alert, related logs, analyst notes and resolution, plus an **AI Triage Summary** (summary, likely impact, remediation steps) from a local [Ollama](https://ollama.com) model, with a rule-based fallback that works offline.
+- **Threat Coverage:** which telemetry sources this machine collects (and how to enable the rest), and an ATT&CK matrix showing which techniques the loaded rules can detect, which are blind, and how many alerts each has.
+- **Settings:** detection thresholds, YARA and Sigma rule management, log collection and the remote listener, database retention and cleanup, and the AI Triage endpoint (local by default; a non-local endpoint needs an explicit opt-in).
 
 ### Built-in detections
 
@@ -28,6 +29,8 @@ Thresholds for all of these live in [`config/thresholds.yaml`](config/thresholds
 
 - Windows Event Log: Security, System, Application, PowerShell/Operational and Sysmon/Operational (if Sysmon is installed)
 - A file watcher on Temp and Downloads folders
+- **Offline import** (Log Explorer → Import Offline Logs): `.evtx`, syslog text, CSV (with a column-mapping step) and JSON / JSONL files from other machines or earlier times. Detections can run over the imported events; the resulting alerts are marked *Historical* and keep the original event times.
+- **Remote agents** (Settings → Collection & Remote Agent): an HTTPS listener, off by default and bound to `127.0.0.1:8443`, that accepts events from [`tools/cerberus_agent.py`](tools/README_agent.md) on other Windows or Linux machines.
 
 ## Download
 
@@ -91,6 +94,15 @@ The malware scanner tests use the standard [EICAR test string](https://www.eicar
 
 The output is `dist\Cerberus\`. Distribute the whole folder, for example as a zip.
 
+Before shipping, check that the build carries no local files:
+
+```powershell
+Get-ChildItem dist\Cerberus -Recurse -Include cerberus_agent*,README_agent*,*.key,*.pem | Select-Object FullName
+Get-ChildItem dist\Cerberus\_internal\default_config -Recurse | Select-Object FullName
+```
+
+The first command must print nothing. The second should list only `thresholds.yaml`, `rules\` and `hashes\`. The remote agent in `tools/` ships separately: copy `cerberus_agent.py` to each monitored machine.
+
 ## Project structure
 
 ```
@@ -101,6 +113,7 @@ src/
   ui/              Main window, screens, dialogs, table models, theme and icons
 config/            Thresholds, YARA rules, hash lists
 packaging/         PyInstaller spec, launcher and icon
+tools/             Standalone remote agent (not part of the exe)
 tests/             Unit and integration tests
 ```
 

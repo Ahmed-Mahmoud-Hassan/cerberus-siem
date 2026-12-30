@@ -1,0 +1,21 @@
+title: Service Install (building block)
+name: sample_service_install
+id: 94a5b6c7-8293-44d5-8677-28394a5c6710
+logsource:
+  product: windows
+  service: system
+detection:
+  selection:
+    EventID: 7045
+  condition: selection
+---
+title: Logon Then Service Install
+id: a5b6c7d8-93a4-45e6-9788-394a5b6d7811
+correlation:
+  type: temporal
+  rules:
+    - sample_service_install
+  group-by:
+    - Computer
+  timespan: 5m
+level: high

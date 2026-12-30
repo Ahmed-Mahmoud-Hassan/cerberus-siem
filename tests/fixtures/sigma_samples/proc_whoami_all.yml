@@ -1,0 +1,20 @@
+title: Whoami Privilege Discovery
+id: 0b6c5e2a-1f41-4b37-9b1d-3a9a3f1e7c01
+status: test
+description: whoami listing all privileges, common right after initial access
+tags:
+  - attack.discovery
+  - attack.t1033
+logsource:
+  product: windows
+  category: process_creation
+detection:
+  selection_img:
+    - Image|endswith: '\whoami.exe'
+    - OriginalFileName: 'whoami.exe'
+  selection_cli:
+    CommandLine|contains|all:
+      - '/all'
+      - '/fo'
+  condition: all of selection_*
+level: medium

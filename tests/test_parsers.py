@@ -246,7 +246,7 @@ class FileEventParserTests(unittest.TestCase):
             p.parse(RawRecord(kind="file", payload={"no": "path"}))
 
     def test_registry(self) -> None:
-        self.assertEqual(set(PARSERS), {"windows", "linux", "file"})
+        self.assertEqual(set(PARSERS), {"windows", "linux", "file", "event"})
         with self.assertRaises(ParseError):
             parse_record(RawRecord(kind="nope", payload=""))
 

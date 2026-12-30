@@ -14,8 +14,12 @@ a = Analysis(
         # ATT&CK catalogue + built-in Sigma rules: bundled (read-only), never copied to config/
         (str(ROOT / "src" / "core" / "data"), "src/core/data"),
         (str(ROOT / "src" / "ui" / "assets"), "src/ui/assets"),
-        # Default thresholds / YARA rules / hash lists, copied next to the exe on first run
-        (str(ROOT / "config"), "default_config"),
+        # Default thresholds / YARA rules / hash lists, copied next to the exe on first run. Listed one
+        # by one so analyst-local files (config/sigma_rules/custom, certificates) are never bundled.
+        (str(ROOT / "config" / "thresholds.yaml"), "default_config"),
+        (str(ROOT / "config" / "rules"), "default_config/rules"),
+        (str(ROOT / "config" / "hashes"), "default_config/hashes"),
+        # tools/ (the standalone remote agent) is deliberately NOT bundled: it ships on its own.
     ],
     hiddenimports=["win32timezone"],
     excludes=["tkinter","PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets",

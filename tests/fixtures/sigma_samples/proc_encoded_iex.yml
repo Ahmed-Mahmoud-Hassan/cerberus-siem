@@ -1,0 +1,17 @@
+title: Base64 Encoded Invoke-Expression in Command Line
+id: 1c2d3e4f-0a1b-4c5d-8e9f-a0b1c2d3e402
+status: test
+tags:
+  - attack.execution
+  - attack.t1059.001
+  - attack.defense-evasion
+  - attack.t1027
+logsource:
+  product: windows
+  category: process_creation
+detection:
+  selection:
+    - CommandLine|base64offset|contains: 'IEX ('
+    - CommandLine|wide|base64offset|contains: 'IEX ('
+  condition: selection
+level: high

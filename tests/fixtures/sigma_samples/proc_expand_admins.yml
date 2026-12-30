@@ -1,0 +1,10 @@
+title: Process Run by a Listed Admin Account
+id: e9fa0b1c-d7e8-492a-9bcc-7d8e9fab0c15
+logsource:
+  product: windows
+  category: process_creation
+detection:
+  selection:
+    User|expand: '%AdminUsers%'
+  condition: selection
+level: low

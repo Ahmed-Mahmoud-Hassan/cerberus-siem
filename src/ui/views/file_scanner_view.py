@@ -24,7 +24,7 @@ from src.core.alert_controller import AlertIncidentController
 from src.core.event_bus import bus
 from src.core.models import format_alert_id
 from src.core.report_exporter import export_scan_report, format_size
-from src.engines.malware_scanner import MalwareScannerEngine, expand_paths
+from src.engines.malware_scanner import MalwareScannerEngine, auto_scan_origin, expand_paths
 from src.ui.models.scan_queue_model import (
     CANCELLED, COL_NAME, COL_TIME, COL_VERDICT, QUEUED, ROW_ROLE, SCANNING, STATUS_ROLE, ScanQueueModel,
 )
@@ -261,6 +261,9 @@ class VerdictDetails(QWidget):
         bl.addWidget(self.banner_file)
         self.banner_meta = _shrinkable(label("", "verdict-meta"))
         bl.addWidget(self.banner_meta)
+        self.banner_origin = _shrinkable(label("", "verdict-meta"))
+        self.banner_origin.setProperty("tone", "auto")
+        bl.addWidget(self.banner_origin)
         lay.addWidget(self.banner)
 
         hrow = QHBoxLayout()
@@ -305,6 +308,10 @@ class VerdictDetails(QWidget):
         else:
             self.banner_meta.setText(f"Size: {format_size(int(r.get('file_size') or 0))} · "
                                      f"Type: {r.get('file_type', 'Unknown')}")
+
+        origin = auto_scan_origin(r.get("batch_id"), r.get("alert_id"))
+        self.banner_origin.setText(origin or "")
+        self.banner_origin.setVisible(bool(origin))
 
         sha = r.get("sha256") or ""
         self._sha = sha
@@ -734,7 +741,8 @@ class FileScannerView(QWidget):
     # ------------------------------------------------------------------ actions
     def _cancel(self) -> None:
         if self._batches:
-            self.engine.cancel()
+            for batch_id in list(self._batches):      # only this view's batches, never queued auto-scans
+                self.engine.cancel(batch_id)
             self._set_progress("Cancelling — finishing the current file…", self.progress.value(), "", "warning")
             self.cancel_btn.setEnabled(False)
 

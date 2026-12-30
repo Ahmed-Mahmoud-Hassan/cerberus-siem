@@ -334,16 +334,27 @@ class _ScanReportPDF(FPDF):
 # ---------------------------------------------------------------------------------- alerts queue (Pass 4, FR-20)
 ALERT_CSV_FIELDS = ("display_id", "id", "severity", "category", "title", "summary", "source", "status",
                     "host", "source_ip", "username", "file_path", "rule_id", "severity_score", "mitre_techniques",
-                    "assignee", "created_at_iso", "resolved_at_iso")
+                    "mitre_tactics", "mitre_primary", "origin", "assignee", "created_at_iso", "resolved_at_iso")
 
 
 def _alert_row(a: SecurityAlert) -> dict[str, Any]:
     d = a.to_dict()
     d["summary"] = strip_requirement_codes(a.summary)
     d["mitre_techniques"] = ";".join(dict.fromkeys(t.technique_id for t in a.mitre))
+    d["mitre_tactics"] = ";".join(dict.fromkeys(t.tactic for t in a.mitre))
+    p = _primary_tag(a)
+    if p is not None:
+        from src.core import mitre as _mitre
+        d["mitre_primary"] = f"{p.technique_id} {_mitre.name(p.technique_id)}"
+    else:
+        d["mitre_primary"] = ""
     d["created_at_iso"] = _iso(a.created_at)
     d["resolved_at_iso"] = _iso(a.resolved_at) if a.resolved_at else ""
     return d
+
+
+def _primary_tag(a: SecurityAlert) -> Any:
+    return next((t for t in a.mitre if t.primary), a.mitre[0] if a.mitre else None)
 
 
 def export_alerts(alerts: Sequence[SecurityAlert], filters_desc: str, path: str | os.PathLike[str],
@@ -384,9 +395,9 @@ class _AlertsPDF(_ScanReportPDF):
         self._kv("Rows", f"{len(self.alerts)} alert(s) - " + ", ".join(
             f"{k}: {counts.get(k, 0)}" for k in ("CRITICAL", "HIGH", "MEDIUM", "LOW")))
         self._section("Alerts")
-        cols = [("ID", 24), ("SEVERITY", 24), ("CATEGORY", 36), ("TRIGGER SUMMARY", 0), ("SOURCE", 26),
-                ("STATUS", 24), ("DETECTED AT", 36)]
-        cols[3] = ("TRIGGER SUMMARY", self.epw - sum(w for _, w in cols))
+        cols = [("ID", 24), ("SEVERITY", 24), ("CATEGORY", 36), ("ATT&CK", 22), ("TRIGGER SUMMARY", 0),
+                ("SOURCE", 26), ("STATUS", 24), ("DETECTED AT", 36)]
+        cols[4] = ("TRIGGER SUMMARY", self.epw - sum(w for _, w in cols))
         self._header_row(cols)
         for i, a in enumerate(self.alerts):
             if self.will_page_break(8):
@@ -408,13 +419,18 @@ class _AlertsPDF(_ScanReportPDF):
             self.set_text_color(*_TEXT_DARK)
             self.set_font("Helvetica", "", 8)
             self.cell(cols[2][1], 8, pdf_safe(a.category))
-            text = strip_requirement_codes(a.summary)
-            summary = text if len(text) <= 95 else text[:92] + "..."
-            self.cell(cols[3][1], 8, pdf_safe(summary))
-            self.cell(cols[4][1], 8, pdf_safe(a.source))
-            self.cell(cols[5][1], 8, pdf_safe("New Alert" if a.status == "Open" else a.status))
+            p = _primary_tag(a)
             self.set_font("Courier", "", 8)
-            self.cell(cols[6][1], 8, _iso(a.created_at))
+            self.cell(cols[3][1], 8, pdf_safe(p.technique_id if p else "-"))
+            self.set_font("Helvetica", "", 8)
+            text = strip_requirement_codes(a.summary)
+            summary = text if len(text) <= 85 else text[:82] + "..."
+            self.cell(cols[4][1], 8, pdf_safe(summary))
+            self.cell(cols[5][1], 8, pdf_safe(a.source))
+            status = ("Historical" if a.origin == "import" else "New Alert") if a.status == "Open" else a.status
+            self.cell(cols[6][1], 8, pdf_safe(status))
+            self.set_font("Courier", "", 8)
+            self.cell(cols[7][1], 8, _iso(a.created_at))
             self.ln()
         if not self.alerts:
             self.set_font("Helvetica", "I", 9)
@@ -434,7 +450,8 @@ class _AlertsPDF(_ScanReportPDF):
 
 # ---------------------------------------------------------------------------------- case dossier (Pass 4, FR-20)
 def case_payload(alert: SecurityAlert, notes: Sequence[Note], logs: Sequence[LogEvent],
-                 scan: ScanResult | None, purged_log_ids: Sequence[int] = ()) -> dict[str, Any]:
+                 scan: ScanResult | None, purged_log_ids: Sequence[int] = (),
+                 linked: Sequence[SecurityAlert] = ()) -> dict[str, Any]:
     try:
         evidence: Any = json.loads(alert.evidence_json or "{}")
     except ValueError:
@@ -448,21 +465,24 @@ def case_payload(alert: SecurityAlert, notes: Sequence[Note], logs: Sequence[Log
         "correlated_logs": [{**e.to_dict(), "ts_iso": _iso(e.ts)} for e in logs],
         "purged_log_ids": list(purged_log_ids),
         "scan_result": {**scan.to_dict(), "scanned_at_iso": _iso(scan.scanned_at)} if scan else None,
+        "linked_alerts": [_alert_row(a) for a in linked],
     }
 
 
 def export_case(alert: SecurityAlert, notes: Sequence[Note], logs: Sequence[LogEvent], scan: ScanResult | None,
-                path: str | os.PathLike[str], fmt: str = "pdf", purged_log_ids: Sequence[int] = ()) -> str:
+                path: str | os.PathLike[str], fmt: str = "pdf", purged_log_ids: Sequence[int] = (),
+                linked: Sequence[SecurityAlert] = ()) -> str:
+    """``linked``: the case's other alerts (incident grouping), listed after the case summary."""
     fmt = fmt.lower()
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
     if fmt == "json":
         tmp = out.with_suffix(out.suffix + ".tmp")
-        tmp.write_text(json.dumps(case_payload(alert, notes, logs, scan, purged_log_ids), indent=2,
+        tmp.write_text(json.dumps(case_payload(alert, notes, logs, scan, purged_log_ids, linked), indent=2,
                                   ensure_ascii=False, default=str), encoding="utf-8")
         os.replace(tmp, out)
     elif fmt == "pdf":
-        _CasePDF(alert, notes, logs, scan, purged_log_ids).render(out)
+        _CasePDF(alert, notes, logs, scan, purged_log_ids, linked).render(out)
     else:
         raise ValueError(f"unsupported export format: {fmt!r}")
     return str(out)
@@ -470,9 +490,10 @@ def export_case(alert: SecurityAlert, notes: Sequence[Note], logs: Sequence[LogE
 
 class _CasePDF(_ScanReportPDF):
     def __init__(self, alert: SecurityAlert, notes: Sequence[Note], logs: Sequence[LogEvent],
-                 scan: ScanResult | None, purged: Sequence[int]) -> None:
+                 scan: ScanResult | None, purged: Sequence[int], linked: Sequence[SecurityAlert] = ()) -> None:
         super().__init__([scan] if scan else [])
         self.alert, self.notes, self.logs, self.scan, self.purged = alert, list(notes), list(logs), scan, list(purged)
+        self.linked = list(linked)
         self.subtitle = f"Incident Case Dossier - Case #{alert.id}"
         self.set_title(f"Cerberus SIEM - Case #{alert.id}")
 
@@ -509,6 +530,12 @@ class _CasePDF(_ScanReportPDF):
             if val:
                 self._kv(key, val, mono=key in ("Source IP", "File"))
         self._kv("Trigger", strip_requirement_codes(a.summary))
+        if self.linked:
+            self._section(f"Linked Alerts ({len(self.linked)})")
+            for la in self.linked:
+                p = _primary_tag(la)
+                self._kv(la.display_id, f"[{la.severity}] {la.title} - {p.technique_id if p else 'no ATT&CK'} - "
+                                        f"{_iso(la.created_at)} - {la.status}")
         if self.scan is not None:
             self._section("Target Artifact & YARA Evidence")
             s = self.scan

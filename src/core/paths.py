@@ -36,6 +36,7 @@ LOGS_DIR: Path = ROOT / "logs"
 APP_LOG_PATH: Path = LOGS_DIR / "app.log"
 PARSER_ERROR_LOG_PATH: Path = LOGS_DIR / "parser_errors.log"
 EXPORTS_DIR: Path = ROOT / "exports"
+CERTS_DIR: Path = ROOT / "certs"               # remote listener certificate / key (local only)
 
 UI_DIR: Path = RES_ROOT / "src" / "ui"
 ASSETS_DIR: Path = UI_DIR / "assets"

@@ -20,6 +20,7 @@ from src.engines.collectors import expand_watch_paths
 from src.engines.detection_engine import DetectionCoordinator, DetectionEngine
 from src.engines.malware_scanner import MalwareScannerEngine
 from src.engines.pipeline import LogPipelineManager
+from src.engines.remote_listener import ListenerService
 from src.engines.retention import RetentionManager
 from src.ui.dialogs.quick_scan_dialog import QuickScanDialog
 from src.ui.theme import enable_dark_titlebar
@@ -28,6 +29,7 @@ from src.ui.widgets.icons import logo_icon
 from src.ui.widgets.sidebar import Sidebar
 from src.ui.widgets.top_bar import TopBar
 from src.ui.views.alerts_view import AlertsView
+from src.ui.views.coverage_view import CoverageView
 from src.ui.views.dashboard_view import DashboardView
 from src.ui.views.file_scanner_view import FileScannerView
 from src.ui.views.investigation_view import InvestigationView
@@ -49,6 +51,8 @@ PAGE_SPECS: list[tuple[str, str, str, str, int, str]] = [
      "Alert lifecycle triage queue with multi-facet filters, manual incidents and export."),
     ("investigation", "Investigation", "shield-search", "Alert / Incident Detail", 4,
      "Correlated evidence, the status workflow and the persistent investigation notes timeline."),
+    ("coverage", "Threat Coverage", "shield-check", "Threat Coverage", 4,
+     "Telemetry sources and the ATT&CK matrix of what the loaded rules can detect."),
     ("settings", "Settings", "gear", "System Settings & Detection Rules", 5,
      "Hot-reload thresholds, YARA / hash imports, retention cleanup and the admin audit log."),
 ]
@@ -97,7 +101,18 @@ class MainWindow(QMainWindow):
         bus().thresholds_changed.connect(self.controller.configure_scoring)
         # Isolated raw-byte scanner on its own QThread (plan §6.1); independent of the pipeline.
         self.scanner = MalwareScannerEngine(ctx.db, ctx.config, self.controller, self)
+        bus().thresholds_changed.connect(self.scanner.auto_policy.configure)   # thread-safe (own lock)
+        ctx.extras["auto_scan_stats"] = self.scanner.auto_scan_stats
+        # Detection rule inventory (Rule Inspector); uses the pipeline's engine once it exists.
+        from src.engines.rule_registry import RuleRegistry
+        self.rule_registry = RuleRegistry(ctx.db, ctx.config, lambda: ctx.extras.get("detection_engine"))
+        ctx.extras["rule_registry"] = self.rule_registry
+        bus().thresholds_changed.connect(lambda _th: self._sync_rules())
         self.pipeline: LogPipelineManager | None = None
+        # Remote listener (off unless the analyst enabled it); events go to the pipeline queue.
+        self.remote = ListenerService(
+            ctx.db, lambda recs: self.pipeline.offer_many(recs) if self.pipeline is not None else False)
+        ctx.extras["remote_listener"] = self.remote
         self.detection: DetectionCoordinator | None = None
         self.retention = RetentionManager(ctx.db, ctx.config)          # started once the DB is ready (ASR-06)
         ctx.extras.setdefault("pipeline_stats", lambda: self.pipeline.stats() if self.pipeline else {})
@@ -114,6 +129,10 @@ class MainWindow(QMainWindow):
         pill.reconnect_requested.connect(lambda: self._collector_action("reconnect", "Reconnecting collectors…"))
         pill.pause_requested.connect(lambda: self._collector_action("pause_collectors", "Log collection paused"))
         pill.resume_requested.connect(lambda: self._collector_action("resume_collectors", "Log collection resumed"))
+        ctx.extras["collector_states"] = pill.states
+        ctx.extras["collector_action"] = {
+            "reconnect": pill.reconnect_requested.emit, "pause": pill.pause_requested.emit,
+            "resume": pill.resume_requested.emit}
         for i, (key, *_rest) in enumerate(PAGE_SPECS, start=1):
             QShortcut(QKeySequence(f"Ctrl+{i}"), self, activated=lambda k=key: self.navigate(k))
         QShortcut(QKeySequence("F11"), self, activated=self.toggle_full_screen)
@@ -132,6 +151,7 @@ class MainWindow(QMainWindow):
             view = LogExplorerView(self.ctx, self.controller)
             view.request_scan.connect(self.open_file_scanner)
             view.request_investigation.connect(self.open_investigation)
+            view.request_alerts.connect(self.open_alerts)
             return view
         if key == "scanner":
             scanner_view = FileScannerView(self.ctx, self.controller, self.scanner)
@@ -155,6 +175,10 @@ class MainWindow(QMainWindow):
             dash.request_investigation.connect(self.open_investigation)
             dash.request_scan.connect(self.open_file_scanner)
             return dash
+        if key == "coverage":
+            cov = CoverageView(self.ctx)
+            cov.request_alerts.connect(self.open_alerts)
+            return cov
         if key == "settings":
             return SettingsView(self.ctx, self.retention)
         return PlaceholderPage(title, pass_no, desc, icon)
@@ -197,14 +221,16 @@ class MainWindow(QMainWindow):
             self.monitor.start()
         if self.pipeline is None and not self.ctx.extras.get("disable_pipeline"):
             # Detection runs inside the pipeline consumer, before each batch is stored (ASR-03, plan §7.1).
-            self.detection = DetectionCoordinator(DetectionEngine(self.ctx.config.thresholds), self.ctx.db,
+            self.detection = DetectionCoordinator(DetectionEngine(self.ctx.config.thresholds, defer_sigma=True), self.ctx.db,
                                                   self.controller, self.scanner)
             self.ctx.extras["detection_engine"] = self.detection.engine
             self.pipeline = LogPipelineManager(self.ctx.db, self.ctx.config, detection=self.detection,
                                                scanner=self.scanner, parent=self)
             self.pipeline.start()
             self.retention.start()
+            self._sync_rules()
             self.top_bar.collector_pill.set_controls_enabled(True)
+            run_db(self.remote.autostart, on_result=self._on_remote_autostart, owner=self)
         rules = info.get("rules", {})
         seeded = info.get("seeded")
         msg = (f"siem_logs.db ready (schema v{info.get('schema_version')}) · "
@@ -215,6 +241,17 @@ class MainWindow(QMainWindow):
         if rules.get("invalid_files"):
             show_toast(self, "Invalid YARA files skipped: " + ", ".join(rules["invalid_files"]), "warning", 7000)
         self.refresh_current()
+
+    def _on_remote_autostart(self, st: dict[str, Any]) -> None:
+        if st.get("enabled") and st.get("error"):
+            show_toast(self, "Remote listener did not start: " + st["error"], "warning", 8000)
+
+    def _sync_rules(self) -> None:
+        """Refresh the detection_rules inventory on a worker and broadcast the summary."""
+        if not self.backend_ready:
+            return
+        run_db(self.rule_registry.sync, on_result=lambda summary: bus().detection_rules_changed.emit(summary),
+               owner=self)
 
     @Slot(str)
     def on_backend_failed(self, message: str) -> None:
@@ -227,6 +264,7 @@ class MainWindow(QMainWindow):
         log.info("Shutting down")
         self.retention.stop()
         self.scanner.stop()
+        self.remote.shutdown()
         if self.pipeline is not None:
             self.pipeline.stop()
         if self.monitor is not None:

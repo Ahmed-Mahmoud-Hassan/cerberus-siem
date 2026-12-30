@@ -1,0 +1,10 @@
+title: Parent And Child Image Identical
+id: fa0b1c2d-e8f9-4a3b-acdd-8e9fab0c1d16
+logsource:
+  product: windows
+  category: process_creation
+detection:
+  selection:
+    Image|fieldref: ParentImage
+  condition: selection
+level: low

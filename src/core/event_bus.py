@@ -19,6 +19,7 @@ class EventBus(QObject):
     alert_created = Signal(object)                 # alert dict
     alert_updated = Signal(int, str, str)          # id, old_status, new_status
     alert_deleted = Signal(int)                    # id
+    incident_changed = Signal(int)                 # case id whose linked alerts changed (FR-27)
     note_added = Signal(int, object)               # alert_id, note dict
     open_alert_count = Signal(int)                 # sidebar badge (SystemMonitorWorker)
 
@@ -29,6 +30,8 @@ class EventBus(QObject):
 
     # config & rules (Pass 1/5)
     rules_reloaded = Signal(object)                # {yara_rules, hash_count, files, ok, error}
+    detection_rules_changed = Signal(object)       # RuleRegistry summary {counts, needs, flags, …}
+    logs_imported = Signal(object)                 # offline import summary dict (FR-04)
     thresholds_changed = Signal(object)            # thresholds dict
     audit_appended = Signal(object)                # audit entry dict
 

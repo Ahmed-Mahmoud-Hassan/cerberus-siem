@@ -127,9 +127,14 @@ class Scorer:
                          + ", ".join(map(str, evidence["critical_keywords"])))
         if self.host_tactics is not None and alert.host and alert.mitre:
             mine = {t.tactic for t in alert.mitre}
-            since = (now or time.time()) - int(w["chain_window_seconds"])
             try:
-                others = self.host_tactics(alert.host, since, alert.id) - mine
+                if alert.origin == "import":      # historical timeline: the window ends at the alert itself
+                    at = alert.created_at or time.time()
+                    others = self.host_tactics(alert.host, at - int(w["chain_window_seconds"]), alert.id,
+                                               historical=True, until=at) - mine
+                else:
+                    since = (now or time.time()) - int(w["chain_window_seconds"])
+                    others = self.host_tactics(alert.host, since, alert.id) - mine
             except Exception:  # scoring must never block alert creation
                 others = set()
             if len(others) >= 2:

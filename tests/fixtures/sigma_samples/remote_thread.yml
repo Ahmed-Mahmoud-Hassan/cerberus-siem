@@ -1,0 +1,13 @@
+title: Remote Thread Into LSASS
+id: 3e4f5061-2c2d-4e7f-a011-cd1e2f3a4b20
+tags:
+  - attack.credential-access
+  - attack.t1003.001
+logsource:
+  product: windows
+  category: create_remote_thread
+detection:
+  selection:
+    TargetImage|endswith: '\lsass.exe'
+  condition: selection
+level: high

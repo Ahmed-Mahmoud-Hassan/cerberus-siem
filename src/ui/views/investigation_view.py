@@ -16,8 +16,9 @@ from typing import Any
 from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit,
-    QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
+    QAbstractItemView, QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QListWidget,
+    QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from src.core import paths
@@ -27,7 +28,8 @@ from src.core import mitre
 from src.core.models import LogEvent, SecurityAlert, format_alert_id, strip_requirement_codes
 from src.engines.scoring import breakdown_of
 from src.core.report_exporter import export_case, format_size
-from src.ui.dialogs.confirm_dialog import ask_delete, ask_resolve
+from src.ui.dialogs.confirm_dialog import ConfirmDialog, ask_delete, ask_resolve
+from src.ui.dialogs.incident_dialogs import LinkAlertsDialog
 from src.ui.theme import PALETTE
 from src.ui.widgets.common import (
     Card, CopyButton, EmptyState, JsonViewer, SeverityBadge, button, clear_layout, label, set_prop, show_toast,
@@ -36,6 +38,14 @@ from src.ui.widgets.icons import load_icon
 from src.ui.workers import run_db
 
 log = logging.getLogger(__name__)
+
+
+def _actor() -> str:
+    import getpass
+    try:
+        return getpass.getuser()
+    except Exception:  # noqa: BLE001
+        return "analyst"
 
 STATUSES = [("Open", PALETTE["primary"]), ("In Progress", PALETTE["warning"]), ("Resolved", PALETTE["success"])]
 SOURCE_NAMES = {"Windows": "Windows Event Log", "Linux": "Linux Syslog", "File Scanner": "File Scanner",
@@ -59,13 +69,39 @@ def _fmt(ts: float, fmt: str = "%Y-%m-%d %H:%M:%S") -> str:
 
 
 def fetch_case(db: Any, alert_id: int) -> dict[str, Any] | None:
-    """One background read for the whole workspace."""
+    """One background read for the whole workspace. For a grouped case, ``group`` lists every alert of
+    the case (primary first) and ``logs`` is the combined evidence timeline of all of them."""
     alert = db.get_alert(alert_id)
     if alert is None:
         return None
+    case_id = db.case_id_of(alert_id)
+    group = db.case_alerts(case_id)
     logs, purged = db.correlated_logs(alert_id)
+    log_owner: dict[int, int] = {e.id: alert_id for e in logs if e.id is not None}
+    verdicts: dict[int, str] = {}
+    if len(group) > 1:
+        seen = set(log_owner)
+        for other in group:
+            if other.scan_id:
+                sr = db.get_scan_result(other.scan_id)
+                if sr is not None:
+                    verdicts[int(other.id)] = sr.verdict
+            if other.id == alert_id:
+                continue
+            more, gone = db.correlated_logs(int(other.id))
+            for e in more:
+                if e.id not in seen:
+                    seen.add(e.id)
+                    log_owner[e.id] = int(other.id)
+                    logs.append(e)
+            purged.extend(i for i in gone if i not in purged)
+        logs.sort(key=lambda e: (e.ts, e.id or 0), reverse=True)
     scan = db.get_scan_result(alert.scan_id) if alert.scan_id else None
-    return {"alert": alert, "notes": db.list_notes(alert_id), "logs": logs, "purged": purged, "scan": scan}
+    if scan is not None:
+        verdicts[alert_id] = scan.verdict
+    return {"alert": alert, "notes": db.list_notes(alert_id), "logs": logs, "purged": purged, "scan": scan,
+            "case_id": case_id, "group": group if len(group) > 1 else [], "log_owner": log_owner,
+            "verdicts": verdicts}
 
 
 def breakable(text: str) -> str:
@@ -147,6 +183,7 @@ class InvestigationView(QWidget):
         b = bus()
         b.alert_updated.connect(self._on_alert_updated)
         b.alert_deleted.connect(self._on_alert_deleted)
+        b.incident_changed.connect(self._on_incident_changed)
         b.note_added.connect(self._on_note_added)
 
     # ------------------------------------------------------------------ empty state
@@ -209,6 +246,9 @@ class InvestigationView(QWidget):
         self.status_combo.setMinimumHeight(36)
         self.status_combo.activated.connect(self._on_status_picked)
         head.addWidget(self.status_combo)
+        self.link_btn = button("Link Alerts", None, "plus", tooltip="Add other alerts to this case")
+        self.link_btn.clicked.connect(self._link_alerts)
+        head.addWidget(self.link_btn)
         self.export_btn = button("Export Case", None, "download")
         menu = QMenu(self.export_btn)
         menu.addAction(load_icon("file-text", PALETTE["primary_light"]), "Case Dossier (.pdf)",
@@ -237,6 +277,7 @@ class InvestigationView(QWidget):
         self.banner_meta.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         bl.addWidget(self.banner_meta)
         lay.addWidget(self.banner)
+        lay.addWidget(self._build_linked())
 
         cols = QHBoxLayout()
         cols.setSpacing(18)
@@ -244,6 +285,286 @@ class InvestigationView(QWidget):
         cols.addWidget(self._build_notes_card(), 45)
         lay.addLayout(cols, 1)
         return page
+
+    def _build_linked(self) -> QFrame:
+        """Compact Linked Alerts table, shown when the case has two or more alerts."""
+        box = QFrame()
+        box.setProperty("role", "inset-card")
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(14, 10, 14, 12)
+        lay.setSpacing(8)
+        row = QHBoxLayout()
+        self.linked_title = label("LINKED ALERTS", "section-label")
+        row.addWidget(self.linked_title)
+        self.linked_hint = label("", "muted")
+        row.addWidget(self.linked_hint, 1)
+        self.open_case_btn = LinkButton("Open Case Alert")
+        self.open_case_btn.clicked.connect(lambda: self._case and self.load_alert(int(self._case)))
+        row.addWidget(self.open_case_btn)
+        self.unlink_btn = button("Unlink Selected", None, "x-circle")
+        self.unlink_btn.clicked.connect(self._unlink_selected)
+        row.addWidget(self.unlink_btn)
+        lay.addLayout(row)
+        t = QTableWidget(0, 7)
+        t.setObjectName("LinkedAlerts")
+        t.setHorizontalHeaderLabels(["ID", "SEVERITY", "TITLE", "ATT&CK", "DETECTED", "SCAN", "STATUS"])
+        t.verticalHeader().setVisible(False)
+        t.verticalHeader().setDefaultSectionSize(30)
+        t.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        t.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        t.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        t.setShowGrid(False)
+        t.setWordWrap(False)
+        hh = t.horizontalHeader()
+        hh.setHighlightSections(False)
+        hh.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        for col, w in ((0, 100), (1, 90), (3, 90), (4, 150), (5, 100), (6, 100)):
+            hh.resizeSection(col, w)
+        hh.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        t.cellDoubleClicked.connect(lambda r, _c: self._open_linked(r))
+        t.itemSelectionChanged.connect(self._sync_unlink)
+        self.linked_table = t
+        lay.addWidget(t)
+        self._case: int | None = None
+        self.linked_box = box
+        box.hide()
+        return box
+
+    # ------------------------------------------------------------------ AI triage (FR-18)
+    def _build_triage(self) -> QFrame:
+        box = QFrame()
+        box.setProperty("role", "inset-card")
+        box.setObjectName("TriageCard")
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(14, 10, 14, 12)
+        lay.setSpacing(8)
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        self.triage_toggle = QPushButton()
+        self.triage_toggle.setProperty("variant", "icon")
+        self.triage_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.triage_toggle.clicked.connect(lambda: self._set_triage_open(not self._triage_open))
+        head.addWidget(self.triage_toggle)
+        title = label("AI TRIAGE SUMMARY", "section-label")
+        head.addWidget(title)
+        self.triage_badge = label("", "chip")
+        self.triage_badge.hide()
+        head.addWidget(self.triage_badge)
+        head.addStretch(1)
+        self.triage_btn = button("Generate Summary", "primary", "activity")
+        self.triage_btn.setToolTip("Summarise this case with the local language model (rule-based if it is "
+                                   "unavailable)")
+        self.triage_btn.clicked.connect(self._run_triage)
+        head.addWidget(self.triage_btn)
+        lay.addLayout(head)
+        self.triage_body = QWidget()
+        bl = QVBoxLayout(self.triage_body)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(6)
+        self.triage_status = _wrap(label("Generate a summary of this case: what happened, the likely impact and "
+                                         "the next steps.", "muted"))
+        bl.addWidget(self.triage_status)
+        self.triage_sections: dict[str, QLabel] = {}
+        for key, text in (("summary", "Summary"), ("impact", "Likely Impact"),
+                          ("remediation", "Recommended Remediation")):
+            head_lbl = label(text.upper(), "section-label")
+            body = _wrap(label("", "value"))
+            body.setTextFormat(Qt.TextFormat.PlainText)          # model output is untrusted text
+            body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            bl.addWidget(head_lbl)
+            bl.addWidget(body)
+            self.triage_sections[key] = body
+            head_lbl.setVisible(False)
+            body.setVisible(False)
+            body.setProperty("_head", head_lbl)
+        foot = QHBoxLayout()
+        self.triage_meta = label("", "mono-muted")
+        foot.addWidget(self.triage_meta, 1)
+        self.triage_save = button("Save as Note", None, "save")
+        self.triage_save.clicked.connect(self._save_triage_note)
+        self.triage_save.hide()
+        foot.addWidget(self.triage_save)
+        bl.addLayout(foot)
+        lay.addWidget(self.triage_body)
+        self._triage_cache: dict[int, dict[str, Any]] = {}
+        self._triage_running: set[int] = set()
+        self._triage_open = True
+        self._set_triage_open(True)
+        return box
+
+    def _set_triage_open(self, on: bool) -> None:
+        self._triage_open = on
+        self.triage_body.setVisible(on)
+        self.triage_toggle.setIcon(load_icon("chevron-down" if on else "chevron-right", PALETTE["text_soft"]))
+        self.triage_toggle.setToolTip("Collapse" if on else "Expand")
+
+    def _triage_case(self) -> int | None:
+        if self.alert is None:
+            return None
+        return int((self.case or {}).get("case_id") or self.alert.id)
+
+    def _render_triage(self) -> None:
+        cid = self._triage_case()
+        res = self._triage_cache.get(cid) if cid is not None else None
+        running = cid in self._triage_running
+        self.triage_btn.setEnabled(not running)
+        self.triage_btn.setText("Generating…" if running else ("Regenerate" if res else "Generate Summary"))
+        self.triage_btn.setIcon(load_icon("loader" if running else "activity", "#FFFFFF"))
+        for body in self.triage_sections.values():
+            body.setVisible(bool(res))
+            body.property("_head").setVisible(bool(res))
+        self.triage_save.setVisible(bool(res))
+        if running:
+            self.triage_status.setText("Asking the language model… (falls back to the rule-based summary if it "
+                                       "does not answer in time)")
+            self.triage_status.show()
+        elif res is None:
+            self.triage_status.setText("Generate a summary of this case: what happened, the likely impact and "
+                                       "the next steps.")
+            self.triage_status.show()
+        if res is None:
+            self.triage_badge.hide()
+            self.triage_meta.setText("")
+            return
+        fallback = res["source"] == "Rule-Based Fallback"
+        self.triage_badge.setText(res["source"])
+        set_prop(self.triage_badge, "state", "warning" if fallback else "success")
+        self.triage_badge.show()
+        if fallback and res.get("reason"):
+            self.triage_status.setText(f"The language model was not used: {res['reason']}.")
+            self.triage_status.show()
+        elif not running:
+            self.triage_status.hide()
+        self.triage_sections["summary"].setText(res["summary"])
+        self.triage_sections["impact"].setText(res["impact"])
+        self.triage_sections["remediation"].setText(
+            "\n".join(f"{i}. {step}" for i, step in enumerate(res["remediation"], 1)))
+        meta = [time.strftime("%H:%M:%S", time.localtime(res["created_at"])), f"{res['elapsed_s']} s"]
+        if res.get("model") and not fallback:
+            meta.insert(0, res["model"])
+        self.triage_meta.setText("  ·  ".join(meta))
+
+    def _run_triage(self) -> None:
+        cid = self._triage_case()
+        if cid is None or cid in self._triage_running:
+            return
+        from src.engines import slm_triage
+        self._triage_running.add(cid)
+        self._render_triage()
+        aid = int(self.alert.id)  # type: ignore[union-attr]
+
+        def done(res: Any) -> None:
+            self._triage_running.discard(cid)
+            self._triage_cache[cid] = res.to_dict()
+            if self._triage_case() == cid:
+                self._render_triage()
+
+        def failed(m: str) -> None:
+            self._triage_running.discard(cid)
+            if self._triage_case() == cid:
+                self._render_triage()
+            show_toast(self, "AI triage failed: " + m.splitlines()[0].split(": ", 1)[-1], "error")
+        run_db(slm_triage.triage, self.db, aid, None, _actor(), on_result=done, on_error=failed, owner=self)
+
+    def _save_triage_note(self) -> None:
+        cid = self._triage_case()
+        res = self._triage_cache.get(cid) if cid is not None else None
+        if res is None or self.alert is None:
+            return
+        from src.engines.slm_triage import TriageResult
+        text = TriageResult(**res).as_note()[:5000]
+        aid = int(self.alert.id)
+        run_db(self.controller.add_note, aid, text,
+               on_result=lambda _n: show_toast(self, "Triage summary saved to the notes timeline.", "success"),
+               on_error=lambda m: show_toast(self, "Note not saved: " + m.splitlines()[0], "error"), owner=self)
+
+    def _render_linked(self, case: dict[str, Any]) -> None:
+        group: list[SecurityAlert] = case.get("group") or []
+        self._case = case.get("case_id")
+        a: SecurityAlert = case["alert"]
+        self.linked_box.setVisible(bool(group))
+        if not group:
+            return
+        verdicts = case.get("verdicts") or {}
+        self.linked_title.setText(f"LINKED ALERTS · CASE #{self._case} ({len(group)})")
+        self.linked_hint.setText("  This is the case alert; status changes apply to every alert below."
+                                 if a.id == self._case else
+                                 f"  Linked under case #{self._case}; status changes apply to the whole case.")
+        self.open_case_btn.setVisible(a.id != self._case)
+        t = self.linked_table
+        t.setRowCount(len(group))
+        for r, g in enumerate(group):
+            tag = next((m.technique_id for m in g.mitre if m.primary), g.mitre[0].technique_id if g.mitre else "—")
+            cells = [g.display_id + (" ★" if g.id == self._case else ""), g.severity, g.title, tag,
+                     _fmt(g.created_at), verdicts.get(int(g.id), "—"), g.status]
+            for c, text in enumerate(cells):
+                item = QTableWidgetItem(text)
+                item.setData(Qt.ItemDataRole.UserRole, g.id)
+                if c == 0 and g.id == self._case:
+                    item.setToolTip("Case alert")
+                if g.id == a.id:
+                    f = item.font()
+                    f.setBold(True)
+                    item.setFont(f)
+                if c == 1:
+                    item.setForeground(QColor({"CRITICAL": PALETTE["critical_light"], "HIGH": PALETTE["warning"]}
+                                              .get(g.severity, PALETTE["text_soft"])))
+                if c == 5 and text == "MALICIOUS":
+                    item.setForeground(QColor(PALETTE["critical_light"]))
+                t.setItem(r, c, item)
+        t.setFixedHeight(min(len(group), 5) * 30 + t.horizontalHeader().height() + 4)
+        self._sync_unlink()
+
+    def _linked_id(self, row: int) -> int | None:
+        item = self.linked_table.item(row, 0)
+        return int(item.data(Qt.ItemDataRole.UserRole)) if item is not None else None
+
+    def _open_linked(self, row: int) -> None:
+        aid = self._linked_id(row)
+        if aid is not None and (self.alert is None or aid != self.alert.id):
+            self.load_alert(aid)
+
+    def _sync_unlink(self) -> None:
+        rows = self.linked_table.selectionModel().selectedRows()
+        aid = self._linked_id(rows[0].row()) if rows else None
+        self.unlink_btn.setEnabled(aid is not None and aid != self._case)
+        self.unlink_btn.setToolTip("" if aid != self._case else "The case alert itself cannot be unlinked")
+
+    def _unlink_selected(self) -> None:
+        rows = self.linked_table.selectionModel().selectedRows()
+        aid = self._linked_id(rows[0].row()) if rows else None
+        if aid is None or aid == self._case:
+            return
+        if not ConfirmDialog.ask(self, "Unlink Alert", f"Take alert #{aid} out of case #{self._case}? It keeps "
+                                 "its current status and notes.", "Unlink", icon="x-circle"):
+            return
+        run_db(self.controller.unlink_alert, aid, _actor(),
+               on_result=lambda c: (show_toast(self, f"Alert #{aid} unlinked from case #{c}.", "info"), self._reload()),
+               on_error=lambda m: show_toast(self, m.splitlines()[0], "error"), owner=self)
+
+    def _link_alerts(self) -> None:
+        if self.alert is None:
+            return
+        case_id = int(self.case.get("case_id") or self.alert.id) if self.case else int(self.alert.id)
+        in_case = {int(g.id) for g in (self.case or {}).get("group") or []} | {int(self.alert.id)}
+
+        def load() -> list[SecurityAlert]:
+            from src.core.models import AlertFilter
+            rows = self.db.query_alerts(AlertFilter(ts_from=time.time() - 7 * 86400, limit=200))
+            return [r for r in rows if r.status != "Resolved" and int(r.id) not in in_case]
+
+        def ask(cands: list[SecurityAlert]) -> None:
+            dlg = LinkAlertsDialog(self, case_id, cands)
+            if not dlg.exec():
+                return
+            ids = [i for i in dlg.chosen() if i not in in_case]
+            if not ids:
+                return
+            run_db(self.controller.group_alerts, ids, case_id, _actor(),
+                   on_result=lambda c: (show_toast(self, f"{len(ids)} alert(s) linked to case #{c}.", "success"),
+                                        self._reload()),
+                   on_error=lambda m: show_toast(self, m.splitlines()[0].split(": ", 1)[-1], "error"), owner=self)
+        run_db(load, on_result=ask, owner=self)
 
     def _section_header(self, text: str, right: QWidget | None = None) -> tuple[QHBoxLayout, QLabel]:
         row = QHBoxLayout()
@@ -278,6 +599,7 @@ class InvestigationView(QWidget):
         self.trigger.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         tl.addWidget(self.trigger)
         lay.addWidget(trig)
+        lay.addWidget(self._build_triage())
 
         # -- MITRE ATT&CK mapping + severity score breakdown (FR-12)
         self.mitre_box = QFrame()
@@ -461,6 +783,8 @@ class InvestigationView(QWidget):
         self.banner_meta.setText("     ".join(meta))
         self.trigger.setText(breakable(strip_requirement_codes(a.summary)))
         self._render_mitre(a)
+        self._render_linked(case)
+        self._render_triage()
         self._render_evidence(case)
         self._render_notes(case["notes"], keep_scroll=same_case)
 
@@ -521,7 +845,10 @@ class InvestigationView(QWidget):
         self.raw_title.setText("RAW SCANNER PAYLOAD" if malware else "RAW EVIDENCE PAYLOAD")
         if malware:
             self._render_scan(a, scan)
-        self.logs_title.setText(f"CORRELATED LOG EVENTS ({len(logs) + len(purged)})")
+        grouped = bool(case.get("group"))
+        self._log_owner = (case.get("log_owner") or {}) if grouped else {}
+        self.logs_title.setText(("CASE TIMELINE · ALL LINKED ALERTS" if grouped else "CORRELATED LOG EVENTS")
+                                + f" ({len(logs) + len(purged)})")
         self.open_logs_btn.setEnabled(bool(logs) or bool(a.source_ip or a.username))
         self.log_list.blockSignals(True)
         self.log_list.clear()
@@ -550,7 +877,9 @@ class InvestigationView(QWidget):
         lay.setContentsMargins(12, 0, 12, 0)
         where = e.source_ip if e.source_ip and e.source_ip != "Local" else (e.host or "")
         eid = f"Event {e.event_id}" if e.os_source == "Windows" else (e.event_id or "syslog")
-        left = label(f"{_fmt(e.ts, '%H:%M:%S')}  ·  {eid}  ·  {where}", "evidence-row")
+        owner = getattr(self, "_log_owner", {}).get(e.id)
+        prefix = f"#{owner}  ·  " if owner is not None else ""
+        left = label(f"{prefix}{_fmt(e.ts, '%H:%M:%S')}  ·  {eid}  ·  {where}", "evidence-row")
         left.setToolTip(f"{_fmt(e.ts)}  {e.summary}")
         lay.addWidget(left, 1)
         try:
@@ -696,7 +1025,18 @@ class InvestigationView(QWidget):
 
     @Slot(int, str, str)
     def _on_alert_updated(self, alert_id: int, _old: str, _new: str) -> None:
-        if self.alert is not None and alert_id == self.alert.id:
+        if self.alert is None:
+            return
+        in_case = {int(g.id) for g in (self.case or {}).get("group") or []}
+        if alert_id == self.alert.id or alert_id in in_case:
+            self._reload_later.start()
+
+    @Slot(int)
+    def _on_incident_changed(self, case_id: int) -> None:
+        if self.alert is None:
+            return
+        in_case = {int(g.id) for g in (self.case or {}).get("group") or []} | {int(self.alert.id)}
+        if case_id in in_case or (self.case or {}).get("case_id") == case_id:
             self._reload_later.start()
 
     @Slot(int)
@@ -749,7 +1089,9 @@ class InvestigationView(QWidget):
             case = fetch_case(self.db, aid)
             if case is None:
                 raise LookupError(f"Case #{aid} no longer exists")
-            return export_case(case["alert"], case["notes"], case["logs"], case["scan"], target, fmt, case["purged"])
+            linked = [g for g in case.get("group") or [] if g.id != aid]
+            return export_case(case["alert"], case["notes"], case["logs"], case["scan"], target, fmt, case["purged"],
+                               linked)
 
         def done(path: str) -> None:
             folder = os.path.dirname(path)

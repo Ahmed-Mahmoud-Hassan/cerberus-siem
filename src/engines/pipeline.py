@@ -162,6 +162,8 @@ class PipelineConsumer:
                 continue
             if ev is not None:
                 ev.origin = "live"
+                if rec.meta.get("ingest_source"):
+                    ev.ingest_source = rec.meta["ingest_source"]
                 events.append(ev)
                 received.append(rec.received_at)
 
@@ -241,7 +243,7 @@ def _row_payload(ev: LogEvent) -> dict[str, Any]:
         "category": ev.category, "summary": ev.summary, "channel": ev.channel, "event_id": ev.event_id,
         "event_label": ev.event_label, "host": ev.host, "source_ip": ev.source_ip,
         "username": ev.username, "process": ev.process, "file_path": ev.file_path,
-        "rule_match": ev.rule_match,
+        "rule_match": ev.rule_match, "ingest_source": ev.ingest_source,
     }
 
 
@@ -322,6 +324,20 @@ class LogPipelineManager(QObject):
         """Enqueue one record (tests and the mock generator). Blocks while the queue is full."""
         self.q.put(rec, timeout=timeout)
         self._note_high_water()
+
+    def offer_many(self, recs: list[RawRecord], timeout: float = 1.0) -> bool:
+        """All-or-nothing enqueue for the remote listener: refuses (returns False) when the pipeline is
+        stopped or the queue cannot take the whole batch, so the agent can retry later (HTTP 503)."""
+        if not self._accepting.is_set():
+            return False
+        if self.q.maxsize > 0 and self.q.maxsize - self.q.qsize() < len(recs):
+            self._note_high_water(force=True)
+            return False
+        deadline = time.monotonic() + timeout
+        for rec in recs:              # the capacity check above makes a wait here rare and short
+            self.q.put(rec, timeout=max(0.05, deadline - time.monotonic()))
+        self._note_high_water()
+        return True
 
     def _note_high_water(self, force: bool = False) -> None:
         size = self.q.qsize()

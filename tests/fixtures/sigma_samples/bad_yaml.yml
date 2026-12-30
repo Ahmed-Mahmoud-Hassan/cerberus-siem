@@ -1,0 +1,8 @@
+title: Broken Indentation
+logsource:
+  product: windows
+   category: process_creation
+detection:
+  selection:
+    Image: x
+  condition: selection

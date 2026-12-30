@@ -1,0 +1,15 @@
+title: Sudo Used to Spawn a Shell
+id: 61728394-5f60-41a2-9344-f50617283907
+status: test
+tags:
+  - attack.privilege-escalation
+  - attack.t1548.003
+logsource:
+  product: linux
+  service: sudo
+detection:
+  keywords:
+    - 'COMMAND=/bin/bash'
+    - 'COMMAND=/bin/sh'
+  condition: keywords
+level: low

@@ -114,6 +114,39 @@ class AlertIncidentController(QObject):
         scan.alert_id = alert_id
         return alert_id
 
+    def apply_auto_scan(self, alert_id: int, result, file_path: str, first_link: bool = True,
+                        reused: bool = False) -> bool:
+        """Scan-on-suspicious-execution result → the alert that triggered it (FR-17).
+
+        Links the scan (``alerts.scan_id``), writes a System note, and escalates the alert to
+        CRITICAL through ``scoring.apply_escalation`` when the file is MALICIOUS, so score and
+        severity stay in sync. ``result`` is an ``auto_scan.CachedResult``; ``reused`` means an
+        unchanged file's earlier result. Returns True when the alert was escalated."""
+        current = self.db.get_alert(alert_id)
+        if current is None:
+            return False
+        if result.scan_id is not None:
+            if first_link and not reused:
+                self.db.attach_scan_alert(result.scan_id, alert_id)
+            else:
+                self.db.set_alert_scan(alert_id, result.scan_id)
+        sigs = ", ".join(result.signatures)
+        scan_ref = f"scan #{result.scan_id}" if result.scan_id is not None else "scan"
+        how = "earlier result reused, file unchanged" if reused else scan_ref
+        if result.error:
+            self.add_system_note(alert_id, f"Isolated auto-scan of {file_path} failed: {result.error} ({scan_ref}).")
+        elif result.verdict == "MALICIOUS" and self.escalate_alert(
+                alert_id, Severity.CRITICAL.value, None,
+                f"Escalated to CRITICAL by isolated auto-scan: {file_path} is MALICIOUS"
+                + (f" ({sigs})" if sigs else "") + f" ({how}).",
+                reason="isolated scan found MALICIOUS file" + (f" ({sigs})" if sigs else "")):
+            return True
+        else:
+            self.add_system_note(alert_id, f"Isolated auto-scan of {file_path}: {result.verdict}"
+                                 + (f" ({sigs})" if sigs else "") + f" ({how}).")
+        bus().alert_updated.emit(alert_id, current.status, current.status)
+        return False
+
     def create_incident_from_scan(self, scan_id: int) -> int:
         """Analyst 'Create Incident' on a SUSPICIOUS (or other) result: MEDIUM, Open."""
         scan = self.db.get_scan_result(scan_id)
@@ -162,9 +195,23 @@ class AlertIncidentController(QObject):
         return alert_id
 
     def set_status(self, alert_id: int, new_status: str) -> tuple[str, str]:
-        """Status workflow with the System Auto-Log texts of 5A/5D (+ audit, bus)."""
+        """Status workflow with the System Auto-Log texts of 5A/5D (+ audit, bus). On a grouped case
+        the change applies to every alert of the case; returns (old, new) of ``alert_id``."""
         if new_status not in (s.value for s in AlertStatus):
             raise ValueError(f"Invalid status {new_status!r}")
+        if self.db.get_alert(alert_id) is None:
+            raise LookupError(f"Alert #{alert_id} does not exist")
+        case_id = self.db.case_id_of(alert_id)
+        group = [case_id, *self.db.case_member_ids(case_id)]
+        result = (new_status, new_status)
+        for aid in group:
+            via = None if len(group) == 1 else case_id
+            res = self._set_one(aid, new_status, via)
+            if aid == alert_id:
+                result = res
+        return result
+
+    def _set_one(self, alert_id: int, new_status: str, case_id: int | None = None) -> tuple[str, str]:
         current = self.db.get_alert(alert_id)
         if current is None:
             raise LookupError(f"Alert #{alert_id} does not exist")
@@ -177,6 +224,8 @@ class AlertIncidentController(QObject):
             body = f"Incident resolved by analyst (Status: {old} → {new_status})."
         else:
             body = f"Incident reopened (Status: {old} → {new_status})."
+        if case_id is not None and case_id != alert_id:
+            body += f" Applied from case #{case_id}."
         assignee = NoteRole.ANALYST.value if new_status == AlertStatus.IN_PROGRESS.value else None
         old, new, note = self.db.update_alert_status(alert_id, new_status, assignee,
                                                      (NoteRole.SYSTEM.value, body))
@@ -187,6 +236,76 @@ class AlertIncidentController(QObject):
             b.note_added.emit(alert_id, note.to_dict())
         b.open_alert_count.emit(self.db.count_open_alerts())
         return old, new
+
+    # ------------------------------------------------------------------ incident grouping (FR-27)
+    def group_alerts(self, alert_ids: Iterable[int], case_id: int | None = None, actor: str = "analyst") -> int:
+        """Group alerts into one case. Without ``case_id`` the case is the selected alert with the
+        highest severity score (ties: higher severity, then the earliest); with it, the alerts are
+        attached to that existing case. Every alert of the case then shares the case's status."""
+        ids = list(dict.fromkeys(int(a) for a in alert_ids))
+        alerts = []
+        for aid in ids:
+            a = self.db.get_alert(aid)
+            if a is None:
+                raise LookupError(f"Alert #{aid} does not exist")
+            alerts.append(a)
+        if case_id is None:
+            if len(ids) < 2:
+                raise ValueError("Select at least two alerts to group into an incident.")
+            roots = {self.db.case_id_of(a) for a in ids}
+            pool = [self.db.get_alert(r) for r in roots]
+            best = min((a for a in pool if a is not None), key=lambda a: (
+                -(a.severity_score if a.severity_score is not None else -1), -SEVERITY_RANK.get(a.severity, 0),
+                a.created_at, a.id or 0))
+            case_id = int(best.id)  # type: ignore[arg-type]
+            statuses = {a.status for a in alerts} | {best.status}
+            target = next(s for s in (AlertStatus.IN_PROGRESS.value, AlertStatus.OPEN.value,
+                                      AlertStatus.RESOLVED.value) if s in statuses)
+        else:
+            case_id = self.db.case_id_of(int(case_id))
+            case = self.db.get_alert(case_id)
+            if case is None:
+                raise LookupError(f"Alert #{case_id} does not exist")
+            if case.status == AlertStatus.RESOLVED.value:
+                raise ValueError(f"Case #{case_id} is resolved; reopen it before adding alerts.")
+            target = case.status
+        others = [a for a in ids if a != case_id]
+        if not others:
+            raise ValueError("Those alerts are already in this case.")
+        moved = self.db.link_alerts(case_id, others, actor)
+        group = [case_id, *self.db.case_member_ids(case_id)]
+        for aid in group:
+            self._set_one(aid, target, case_id if aid != case_id else None)
+        for aid in moved:
+            self.add_system_note(aid, f"Linked to case #{case_id} by analyst; status now follows the case.")
+        if moved:
+            listed = ", ".join(f"#{a}" for a in moved)
+            self.add_system_note(case_id, f"Alert(s) {listed} grouped into this case by analyst "
+                                          f"({len(group)} alerts in the case).")
+            self.db.append_audit("INCIDENT_GROUP", f"Case #{case_id}: linked {listed} ({len(group)} alerts)", actor)
+        b = bus()
+        for aid in group:
+            a = self.db.get_alert(aid)
+            if a is not None:
+                b.alert_updated.emit(aid, a.status, a.status)
+        b.incident_changed.emit(case_id)
+        return case_id
+
+    def unlink_alert(self, alert_id: int, actor: str = "analyst") -> int:
+        """Take an alert out of its case; it keeps its current status. Returns the case id."""
+        case_id = self.db.unlink_alert(alert_id)
+        if case_id is None:
+            raise ValueError(f"Alert #{alert_id} is not linked to a case.")
+        self.add_system_note(alert_id, f"Unlinked from case #{case_id} by analyst.")
+        self.add_system_note(case_id, f"Alert #{alert_id} unlinked from this case by analyst.")
+        self.db.append_audit("INCIDENT_UNLINK", f"Case #{case_id}: unlinked #{alert_id}", actor)
+        b = bus()
+        for aid in (case_id, alert_id):
+            a = self.db.get_alert(aid)
+            if a is not None:
+                b.alert_updated.emit(aid, a.status, a.status)
+        b.incident_changed.emit(case_id)
+        return case_id
 
     def add_note(self, alert_id: int, body: str) -> Note:
         """Tier 1 Analyst note: stripped, non-empty, ≤ 5,000 chars; committed immediately (US-REL-04)."""

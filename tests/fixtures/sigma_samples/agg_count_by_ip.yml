@@ -1,0 +1,11 @@
+title: Many Failed Logons From One IP (old aggregation syntax)
+id: c7d8e9fa-b5c6-4708-b9aa-5b6c7d8f9a13
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID: 4625
+  timeframe: 5m
+  condition: selection | count() by IpAddress > 10
+level: medium

@@ -123,6 +123,7 @@ class LogEvent(_Serializable):
     pid: int | None = None
     command_line: str | None = None
     id: int | None = None
+    import_job: int | None = None          # import_jobs.id for offline-imported rows
 
     def raw_json(self) -> Any:
         try:
@@ -193,6 +194,10 @@ class SecurityAlert(_Serializable):
     severity_score: int | None = None
     id: int | None = None
     mitre: list[MitreTag] = field(default_factory=list)
+    # Incident grouping (not alert columns; filled by queries): the case this alert is linked under,
+    # and, on a case's primary alert, how many other alerts are linked to it.
+    incident_id: int | None = None
+    linked_count: int = 0
 
     @property
     def display_id(self) -> str:
@@ -295,6 +300,7 @@ class LogQuery(_Serializable):
     after: tuple[float, int] | None = None
     page_index: int = 0
     log_ids: tuple[int, ...] | None = None   # restrict to these rows (alert evidence pivot)
+    ingest_source: str | None = None         # 'local_os' | 'offline_import' | 'remote_agent'
 
 
 @dataclass(slots=True)
@@ -314,6 +320,8 @@ class AlertFilter(_Serializable):
     ts_from: float | None = None
     ts_to: float | None = None
     limit: int = 500
+    tactic: str | None = None          # ATT&CK tactic slug, e.g. 'credential-access' (via alert_mitre)
+    technique: str | None = None       # 'T1110' also matches its sub-techniques ('T1110.001')
 
 
 @dataclass(slots=True)

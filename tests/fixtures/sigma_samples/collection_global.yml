@@ -1,0 +1,12 @@
+action: global
+title: Collection Header
+logsource:
+  product: windows
+detection:
+  condition: selection
+---
+logsource:
+  category: process_creation
+detection:
+  selection:
+    Image|endswith: '\certutil.exe'

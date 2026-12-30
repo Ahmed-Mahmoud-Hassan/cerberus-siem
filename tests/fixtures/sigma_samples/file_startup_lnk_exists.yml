@@ -1,0 +1,17 @@
+title: Shortcut Created in a Startup Folder
+id: 50617283-4e5f-4091-8233-e4f506172806
+status: test
+tags:
+  - attack.persistence
+  - attack.t1547.001
+logsource:
+  product: windows
+  category: file_event
+detection:
+  selection:
+    TargetFilename|contains: '\Start Menu\Programs\Startup\'
+    TargetFilename|endswith: '.lnk'
+  has_image:
+    Image|exists: true
+  condition: selection and has_image
+level: medium

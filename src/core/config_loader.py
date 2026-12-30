@@ -72,6 +72,16 @@ DEFAULT_THRESHOLDS: dict[str, Any] = {
         "privileged_users": ["administrator", "admin", "root", "domain admins", "enterprise admins"],
     },
     "scanner": {"max_batch_files": 50, "max_file_size_mb": 128, "preview_bytes": 16},
+    # Scan on suspicious execution: files named by alerts, and programs started from user-writable folders.
+    "auto_scan": {
+        "enabled": True, "on_rule_alerts": True, "on_user_writable_exec": True,
+        "user_writable_paths": ["C:\\Users\\*\\AppData\\*", "C:\\Users\\*\\Downloads\\*",
+                                "C:\\Users\\Public\\*", "C:\\Windows\\Temp\\*", "%TEMP%\\*",
+                                "/tmp/*", "/var/tmp/*", "/dev/shm/*", "/home/*/Downloads/*"],
+        "removable_drives": True, "dedup_seconds": 60, "max_scans_per_minute": 30,
+    },
+    # Offline import of .evtx / syslog / CSV / JSON files from Log Explorer.
+    "offline_import": {"max_file_mb": 1024},
     "retention": {"disk_cleanup_percent": 80, "target_fill_ratio": 0.90, "manual_purge_batch": 25_000,
                   "check_interval_seconds": 60},
     "pipeline": {"queue_max": 100_000, "batch_size": 500, "flush_interval_ms": 250},
@@ -106,6 +116,9 @@ _NUMERIC_LIMITS: dict[tuple[str, str], tuple[type, float, float]] = {
     ("scanner", "max_batch_files"): (int, 1, 500),
     ("scanner", "max_file_size_mb"): (int, 1, 2048),
     ("scanner", "preview_bytes"): (int, 4, 256),
+    ("auto_scan", "dedup_seconds"): (int, 0, 3600),
+    ("auto_scan", "max_scans_per_minute"): (int, 1, 600),
+    ("offline_import", "max_file_mb"): (int, 1, 16_384),
     ("retention", "disk_cleanup_percent"): (int, 50, 99),
     ("retention", "target_fill_ratio"): (float, 0.5, 0.99),
     ("retention", "manual_purge_batch"): (int, 100, 1_000_000),
@@ -196,6 +209,7 @@ def validate_thresholds(cfg: dict[str, Any]) -> dict[str, Any]:
     cfg["temp_drops"]["watch_paths"] = _str_list("temp_drops", "watch_paths", allow_empty=True)
     cfg["persistence"]["watch_paths"] = _str_list("persistence", "watch_paths", allow_empty=True)
     cfg["temp_drops"]["exclude_names"] = _str_list("temp_drops", "exclude_names", allow_empty=True)
+    cfg["auto_scan"]["user_writable_paths"] = _str_list("auto_scan", "user_writable_paths", allow_empty=True)
     cfg["scoring"]["privileged_users"] = [u.lower() for u in _str_list("scoring", "privileged_users",
                                                                         allow_empty=True)]
     exts = _str_list("temp_drops", "risky_extensions")
@@ -211,7 +225,9 @@ def validate_thresholds(cfg: dict[str, Any]) -> dict[str, Any]:
         raise ConfigError("brute_force.windows_event_ids", "expected a list of integers")
     for section, key in (("app", "seed_demo_data"), ("encoded_command", "enabled"),
                          ("temp_drops", "enabled"), ("temp_drops", "auto_scan"), ("password_spraying", "enabled"),
-                         ("valid_accounts", "enabled"), ("persistence", "enabled"), ("sigma", "enabled")):
+                         ("valid_accounts", "enabled"), ("persistence", "enabled"), ("sigma", "enabled"),
+                         ("auto_scan", "enabled"), ("auto_scan", "on_rule_alerts"),
+                         ("auto_scan", "on_user_writable_exec"), ("auto_scan", "removable_drives")):
         if not isinstance(cfg[section].get(key), bool):
             raise ConfigError(f"{section}.{key}", "expected true/false")
     return cfg

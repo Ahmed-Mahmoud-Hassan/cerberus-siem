@@ -1,0 +1,30 @@
+title: Failed Logon (building block)
+name: sample_failed_logon
+id: 728394a5-6071-42b3-a455-061728394a08
+status: test
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID: 4625
+  condition: selection
+level: low
+---
+title: Logon Failures for Many Accounts From One Source
+id: 8394a5b6-7182-43c4-b566-17283945b609
+status: test
+correlation:
+  type: value_count
+  rules:
+    - sample_failed_logon
+  group-by:
+    - IpAddress
+  timespan: 10m
+  condition:
+    gte: 4
+    field: TargetUserName
+tags:
+  - attack.credential-access
+  - attack.t1110.003
+level: high

@@ -30,6 +30,12 @@ BADGE_STYLES: dict[str, tuple[str, str, str]] = {
     "QUEUED": (PALETTE["text_soft"], "transparent", PALETTE["border_strong"]),
     "CANCELLED": (PALETTE["text_muted"], "transparent", PALETTE["border"]),
     "ERROR": (PALETTE["text_soft"], PALETTE["surface_alt"], PALETTE["text_faint"]),
+    # detection rule states (Rule Inspector)
+    "ACTIVE": (PALETTE["success_light"], PALETTE["success_tint"], PALETTE["success"]),
+    "BLIND": (PALETTE["warning_light"], PALETTE["warning_tint"], PALETTE["warning"]),
+    "DISABLED": (PALETTE["text_muted"], "transparent", PALETTE["border_strong"]),
+    "INVALID": (PALETTE["critical_light"], PALETTE["critical_tint"], PALETTE["critical"]),
+    "UNSUPPORTED": (PALETTE["text_soft"], PALETTE["surface_alt"], PALETTE["text_faint"]),
 }
 BADGE_ICONS: dict[str, str] = {"SCANNING…": "loader"}
 
@@ -98,6 +104,7 @@ STATUS_PILLS: dict[str, tuple[str, str, str] | None] = {
     "New Alert": None,  # plain bold text (4A)
     "In Progress": (PALETTE["warning_light"], PALETTE["warning_tint"], PALETTE["warning"]),
     "Resolved": (PALETTE["success_light"], PALETTE["success_tint"], PALETTE["success"]),
+    "Historical": (PALETTE["primary_light"], PALETTE["primary_tint"], PALETTE["primary"]),
 }
 
 
@@ -288,3 +295,49 @@ class HighlightTintDelegate(RowTintDelegate):
             c.setAlphaF(0.35 * hl)
             painter.fillRect(option.rect, c)
         QStyledItemDelegate.paint(self, painter, option, index)
+
+
+class ChipTextDelegate(QStyledItemDelegate):
+    """Cell text on the first line with a small monospace chip below it (e.g. the alert's primary
+    ATT&CK technique under its category). No chip value → the text is centred as usual."""
+
+    def __init__(self, chip_role: int, parent: QWidget | None = None, tint_role: int | None = None) -> None:
+        super().__init__(parent)
+        self._chip_role = chip_role
+        self._tint_role = tint_role
+        self._chip_font = QFont(font_family("mono"))
+        self._chip_font.setPixelSize(11)
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem,
+              index: QModelIndex | QPersistentModelIndex) -> None:
+        chip = str(index.data(self._chip_role) or "")
+        if not chip:
+            paint_row_tint(painter, option, index, self._tint_role)
+            super().paint(painter, option, index)
+            return
+        _paint_base(option, painter, index, self, self._tint_role)
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        r = option.rect.adjusted(8, 0, -8, 0)
+        fm = QFontMetrics(opt.font)
+        cfm = QFontMetrics(self._chip_font)
+        chip_h = cfm.height() + 4
+        gap = 4
+        top = r.center().y() - (fm.height() + gap + chip_h) / 2
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        fg = index.data(Qt.ItemDataRole.ForegroundRole)
+        painter.setFont(opt.font)
+        painter.setPen(fg.color() if hasattr(fg, "color") else QColor(fg) if fg else QColor(PALETTE["text"]))
+        text = fm.elidedText(str(index.data(Qt.ItemDataRole.DisplayRole) or ""), Qt.TextElideMode.ElideRight, r.width())
+        painter.drawText(QRectF(r.left(), top, r.width(), fm.height()),
+                         int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), text)
+        w = cfm.horizontalAdvance(chip) + 12
+        rect = QRectF(r.left() + 0.5, top + fm.height() + gap + 0.5, min(w, r.width()), chip_h)
+        painter.setPen(QPen(QColor(PALETTE["primary"]), 1))
+        painter.setBrush(QColor(PALETTE["primary_bg"]))
+        painter.drawRoundedRect(rect, 3, 3)
+        painter.setFont(self._chip_font)
+        painter.setPen(QColor("#93C5FD"))
+        painter.drawText(rect, int(Qt.AlignmentFlag.AlignCenter), chip)
+        painter.restore()

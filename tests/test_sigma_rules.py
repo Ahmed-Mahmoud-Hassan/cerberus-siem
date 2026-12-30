@@ -146,7 +146,8 @@ class InvalidRuleTests(unittest.TestCase):
     def test_rejections_name_the_file_and_problem(self) -> None:
         good = "title: T\nlogsource:\n  category: process_creation\ndetection:\n  s:\n    Image: x\n  condition: s\n"
         self.rejects("title: [unclosed\n", "invalid YAML")
-        self.rejects(good.replace("Image: x", "Image|base64offset: x"), "unsupported modifier")
+        self.rejects(good.replace("Image: x", "Image|expand: x"), "modifier 'expand' is not supported")
+        self.rejects(good.replace("Image: x", "Image|bogus: x"), "unknown modifier")
         self.rejects(good.replace("Image: x", "Image|re: '([a-'"), "bad regular expression")
         self.rejects(good + "tags:\n  - attack.t10\n", "malformed ATT&CK technique tag")
         self.rejects(good.replace("condition: s", "condition: s and missing"), "unknown selection")
@@ -154,7 +155,7 @@ class InvalidRuleTests(unittest.TestCase):
         self.rejects(good.replace("condition: s", "condition: s and"), "ends unexpectedly")
         self.rejects(good + "level: severe\n", "unknown level")
         self.rejects(good.replace("category: process_creation", "category: registry_set"),
-                     "unsupported logsource category")
+                     "logsource.category: 'registry_set' events are not collected")
         self.rejects("title: T\nlogsource: {}\n", "missing required key 'detection'")
         self.rejects(good + "cerberus:\n  requires: [teleport]\n", "unknown telemetry flag")
 

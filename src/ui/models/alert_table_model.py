@@ -18,6 +18,7 @@ COL_ID, COL_SEV, COL_CAT, COL_SUMMARY, COL_SOURCE, COL_STATUS, COL_TIME, COL_ACT
 ALERT_ID_ROLE = Qt.ItemDataRole.UserRole
 SEVERITY_ROLE = Qt.ItemDataRole.UserRole + 1
 ROW_ROLE = Qt.ItemDataRole.UserRole + 2
+MITRE_ROLE = Qt.ItemDataRole.UserRole + 3      # primary ATT&CK technique id, shown as a chip under the category
 
 ACTION_LABELS = {"Open": "Investigate", "In Progress": "Open Case", "Resolved": "View Case"}
 STATUS_LABELS = {"Open": "New Alert", "In Progress": "In Progress", "Resolved": "Resolved"}
@@ -32,6 +33,13 @@ def looks_like_command(text: str) -> bool:
 def format_detected(ts: float) -> str:
     return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
 
+
+
+def primary_technique(a: dict[str, Any]) -> str | None:
+    tags = a.get("mitre") or []
+    if not tags:
+        return None
+    return next((t for t in tags if t.get("primary")), tags[0]).get("technique_id")
 
 
 def mitre_tooltip(a: dict[str, Any]) -> str | None:
@@ -89,7 +97,12 @@ class AlertTableModel(QAbstractTableModel):
         col = index.column()
         if role == Qt.ItemDataRole.DisplayRole:
             if col == COL_ID:
-                return format_alert_id(a["id"], a["status"])
+                text = format_alert_id(a["id"], a["status"])
+                if a.get("linked_count"):
+                    return f"{text} +{a['linked_count']}"      # a case with linked alerts
+                if a.get("incident_id"):
+                    return f"{text} ↳"                         # linked under another case
+                return text
             if col == COL_SEV:
                 return a["severity"]
             if col == COL_CAT:
@@ -99,6 +112,8 @@ class AlertTableModel(QAbstractTableModel):
             if col == COL_SOURCE:
                 return a["source"]
             if col == COL_STATUS:
+                if a["status"] == "Open" and a.get("origin") == "import":
+                    return "Historical"
                 return STATUS_LABELS.get(a["status"], a["status"])
             if col == COL_TIME:
                 return format_detected(a["created_at"])
@@ -109,7 +124,12 @@ class AlertTableModel(QAbstractTableModel):
                 return f"{a['title']}\n{strip_requirement_codes(a['summary'])}"
             if col == COL_ID:
                 score = f" · score {a['severity_score']}" if a.get("severity_score") is not None else ""
-                return f"Alert #{a['id']} · {a['rule_id']}{score}"
+                case = ""
+                if a.get("linked_count"):
+                    case = f"\nCase of {a['linked_count'] + 1} alerts"
+                elif a.get("incident_id"):
+                    case = f"\nLinked to case #{a['incident_id']}"
+                return f"Alert #{a['id']} · {a['rule_id']}{score}{case}"
             if col == COL_CAT:
                 return mitre_tooltip(a)
         elif role == Qt.ItemDataRole.FontRole:
@@ -132,6 +152,8 @@ class AlertTableModel(QAbstractTableModel):
             return a["severity"]
         elif role == ROW_ROLE:
             return a
+        elif role == MITRE_ROLE and col == COL_CAT:
+            return primary_technique(a)
         return None
 
     # -- data -----------------------------------------------------------------------------------

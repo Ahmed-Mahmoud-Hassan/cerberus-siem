@@ -11,15 +11,29 @@ from src.core.models import strip_requirement_codes
 from src.ui.theme import PALETTE, font_family
 from src.ui.widgets.icons import load_icon
 
-COLUMNS = ("TIMESTAMP", "SEVERITY", "OS SOURCE", "EVENT CATEGORY", "NORMALIZED SUMMARY")
-COL_TS, COL_SEV, COL_OS, COL_CAT, COL_SUMMARY = range(5)
+COLUMNS = ("TIMESTAMP", "SEVERITY", "OS SOURCE", "EVENT CATEGORY", "NORMALIZED SUMMARY",
+           "INGEST SOURCE", "EVENT ID", "SRC IP", "DST IP", "PID", "USER", "HOST", "FILE PATH")
+(COL_TS, COL_SEV, COL_OS, COL_CAT, COL_SUMMARY, COL_INGEST, COL_EVENT_ID, COL_SRC_IP, COL_DST_IP, COL_PID,
+ COL_USER, COL_HOST, COL_FILE) = range(len(COLUMNS))
+# Columns menu labels (in the order they appear in the menu) and the default set (the original view).
+COLUMN_LABELS: dict[int, str] = {
+    COL_TS: "Timestamp", COL_INGEST: "Ingest Source", COL_OS: "Source", COL_EVENT_ID: "Event ID",
+    COL_SEV: "Severity", COL_CAT: "Event Category", COL_SRC_IP: "Src IP", COL_DST_IP: "Dst IP", COL_PID: "PID",
+    COL_USER: "User", COL_HOST: "Host", COL_FILE: "File Path", COL_SUMMARY: "Message",
+}
+DEFAULT_COLUMNS = (COL_TS, COL_SEV, COL_OS, COL_CAT, COL_SUMMARY)
+INGEST_LABELS = {"local_os": "Live", "offline_import": "Imported", "remote_agent": "Remote"}
+# Display text for a column, by row key (plain value columns).
+_PLAIN = {COL_EVENT_ID: "event_id", COL_SRC_IP: "source_ip", COL_DST_IP: "dst_ip", COL_PID: "pid",
+          COL_USER: "username", COL_HOST: "host", COL_FILE: "file_path"}
 
 LOG_ID_ROLE = Qt.ItemDataRole.UserRole
 SEVERITY_ROLE = Qt.ItemDataRole.UserRole + 1
 ROW_ROLE = Qt.ItemDataRole.UserRole + 2
 
 ROW_KEYS = ("id", "ts", "severity", "os_source", "category", "summary", "channel", "event_id",
-            "event_label", "host", "source_ip", "username", "process", "file_path", "rule_match")
+            "event_label", "host", "source_ip", "username", "process", "file_path", "rule_match",
+            "ingest_source", "dst_ip", "pid")
 
 # Raw command / firewall lines read better in monospace (screenshots 2A/2B).
 _MONO_SUMMARY_CATEGORIES = {"Process Execution", "Firewall"}
@@ -44,9 +58,11 @@ def row_from_event(ev: Any) -> dict[str, Any]:
 
 
 def row_matches(row: dict[str, Any], severity: str | None, os_source: str | None,
-                ts_from: float | None, ts_to: float | None) -> bool:
+                ts_from: float | None, ts_to: float | None, ingest_source: str | None = None) -> bool:
     """Client-side predicate used by Live Tail for streamed rows."""
     if severity and row.get("severity") != severity:
+        return False
+    if ingest_source and row.get("ingest_source", "local_os") != ingest_source:
         return False
     if os_source and row.get("os_source") != os_source:
         return False
@@ -111,13 +127,21 @@ class LogTableModel(QAbstractTableModel):
                 return row["category"]
             if col == COL_SUMMARY:
                 return row["summary"]
-        elif role == Qt.ItemDataRole.ToolTipRole and col == COL_SUMMARY:
-            return row["summary"]
+            if col == COL_INGEST:
+                src = row.get("ingest_source") or "local_os"
+                return INGEST_LABELS.get(src, src)
+            key = _PLAIN.get(col)
+            if key is not None:
+                v = row.get(key)
+                return "—" if v in (None, "") else str(v)
+        elif role == Qt.ItemDataRole.ToolTipRole and col in (COL_SUMMARY, COL_FILE):
+            return row.get("summary" if col == COL_SUMMARY else "file_path")
         elif role == Qt.ItemDataRole.FontRole:
-            if col == COL_TS or (col == COL_SUMMARY and mono_summary(row)):
+            if col in (COL_TS, COL_EVENT_ID, COL_SRC_IP, COL_DST_IP, COL_PID, COL_FILE) or (
+                    col == COL_SUMMARY and mono_summary(row)):
                 return self._mono
         elif role == Qt.ItemDataRole.ForegroundRole:
-            if col in (COL_TS, COL_SUMMARY):
+            if col in (COL_TS, COL_SUMMARY) or (col in _PLAIN and row.get(_PLAIN[col]) in (None, "")):
                 return self._muted
             return self._text
         elif role == Qt.ItemDataRole.DecorationRole and col == COL_OS:

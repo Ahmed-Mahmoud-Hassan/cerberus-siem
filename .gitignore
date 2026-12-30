@@ -14,6 +14,7 @@ siem_logs.db
 siem_logs.db-wal
 siem_logs.db-shm
 siem_logs.db.v*.bak
+siem_logs.db.v*.bak-*
 *.db-journal
 logs/
 exports/
@@ -31,3 +32,11 @@ Desktop.ini
 
 # Private: App Report lists authors and supervisor; kept local only
 docs/Cerberus SIEM App Report.pdf
+
+# Analyst-imported Sigma rules (local to each install)
+config/sigma_rules/custom/
+
+# Remote listener certificates and private keys (local to each install)
+certs/
+*.key
+*.pem

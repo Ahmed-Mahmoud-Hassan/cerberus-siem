@@ -50,6 +50,10 @@ class CollectorPill(QPushButton):
         self._render()
         bus().collector_status.connect(self.on_collector_status)
 
+    def states(self) -> dict[str, tuple[str, str]]:
+        """Last reported (state, detail) per collector, for views created after the first reports."""
+        return dict(self._collectors)
+
     def set_controls_enabled(self, enabled: bool) -> None:
         for act in (self.act_reconnect, self.act_pause, self.act_resume):
             act.setEnabled(enabled)

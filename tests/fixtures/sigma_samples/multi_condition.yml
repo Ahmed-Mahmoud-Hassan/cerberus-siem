@@ -1,0 +1,14 @@
+title: Two Conditions
+id: 1c2d3e4f-0a0b-4c5d-8eff-ab0c1d2e3f18
+logsource:
+  product: windows
+  category: process_creation
+detection:
+  a:
+    Image|endswith: '\a.exe'
+  b:
+    Image|endswith: '\b.exe'
+  condition:
+    - a
+    - b
+level: low
