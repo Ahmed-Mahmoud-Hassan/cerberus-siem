@@ -1,0 +1,26 @@
+{
+  "rule_id": "SIGMA_DEFENDER_DISABLED_01",
+  "expect": {
+    "rule_id": "SIGMA_DEFENDER_DISABLED_01",
+    "count": 1,
+    "severity": "HIGH",
+    "techniques": [
+      "T1562.001"
+    ]
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 5007,
+      "channel": "Microsoft-Windows-Windows Defender/Operational",
+      "level": 3,
+      "data": {
+        "Product Name": "Microsoft Defender Antivirus",
+        "Product Version": "4.18.26110.10",
+        "Old Value": "",
+        "New Value": "HKLM\\SOFTWARE\\Microsoft\\Windows Defender\\Exclusions\\Paths\\C:\\Users\\Public = 0x0"
+      }
+    }
+  ]
+}

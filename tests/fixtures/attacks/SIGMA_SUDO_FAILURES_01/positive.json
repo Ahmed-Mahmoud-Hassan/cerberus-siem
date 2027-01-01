@@ -1,0 +1,25 @@
+{
+  "rule_id": "SIGMA_SUDO_FAILURES_01",
+  "expect": {
+    "rule_id": "SIGMA_SUDO_FAILURES_01",
+    "count": 1,
+    "severity": "MEDIUM",
+    "techniques": [
+      "T1548.003"
+    ]
+  },
+  "events": [
+    {
+      "kind": "linux",
+      "line": "Jan 15 08:00:00 ubuntu-node-01 sudo:   deploy : 3 incorrect password attempts ; TTY=pts/0 ; PWD=/home/deploy ; USER=root ; COMMAND=/bin/bash"
+    },
+    {
+      "kind": "linux",
+      "line": "Jan 15 08:01:10 ubuntu-node-01 sudo:   deploy : 3 incorrect password attempts ; TTY=pts/0 ; PWD=/home/deploy ; USER=root ; COMMAND=/bin/bash"
+    },
+    {
+      "kind": "linux",
+      "line": "Jan 15 08:02:30 ubuntu-node-01 sudo:   deploy : 3 incorrect password attempts ; TTY=pts/0 ; PWD=/home/deploy ; USER=root ; COMMAND=/bin/bash"
+    }
+  ]
+}

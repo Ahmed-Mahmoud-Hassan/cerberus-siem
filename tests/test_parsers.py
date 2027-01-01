@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import time
 import unittest
 from datetime import datetime
@@ -103,6 +104,93 @@ class WindowsParserTests(unittest.TestCase):
         ev2 = parse_record(RawRecord(kind="windows", payload=self.samples["8224"]))
         self.assertEqual((ev2.severity, ev2.category), ("INFO", "Application"))
         self.assertTrue(ev2.summary.startswith("VSS event 8224"))
+
+    @staticmethod
+    def win(eid: str, data: dict, channel: str = "Security", provider: str = "Microsoft-Windows-Security-Auditing"):
+        return WindowsLogParser().parse(RawRecord(kind="windows", payload={
+            "EventID": eid, "SystemTime": "2026-12-03T00:00:00Z", "Channel": channel, "Computer": "X",
+            "Provider": provider, "EventData": data}))
+
+    def test_log_cleared_104_checks_provider(self) -> None:
+        xml = ("<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>"
+               "<Provider Name='Microsoft-Windows-Eventlog'/><EventID>104</EventID><Level>4</Level>"
+               "<TimeCreated SystemTime='2026-12-03T00:00:00.000Z'/><EventRecordID>9</EventRecordID>"
+               "<Channel>System</Channel><Computer>X</Computer><Security/></System><UserData>"
+               "<LogFileCleared xmlns='http://manifests.microsoft.com/win/2004/08/windows/eventlog'>"
+               "<SubjectUserName>bob</SubjectUserName><Channel>Application</Channel></LogFileCleared>"
+               "</UserData></Event>")
+        ev = parse_record(RawRecord(kind="windows", payload=xml))
+        self.assertEqual((ev.severity, ev.event_label, ev.username), ("CRITICAL", "Event Log Cleared", "bob"))
+        self.assertEqual(ev.summary, "The Application log was cleared by bob")
+        other = self.win("104", {"Channel": "Application"}, channel="System", provider="Some-Driver")
+        self.assertNotEqual(other.event_label, "Event Log Cleared")   # same id, other provider
+        sec = self.win("1102", {"SubjectUserName": "bob"}, provider="Microsoft-Windows-Eventlog")
+        self.assertEqual(sec.event_label, "Audit Log Cleared")        # eventlog provider still falls back to "*"
+
+    def test_audit_policy_4719(self) -> None:
+        ev = self.win("4719", {"SubjectUserName": "bob", "CategoryId": "%%8273",
+                               "AuditPolicyChanges": "%%8448, %%8450"})
+        self.assertEqual((ev.severity, ev.event_label), ("HIGH", "Audit Policy Changed"))
+        self.assertEqual(ev.summary, "Audit policy changed for Logon/Logoff: Success removed, Failure removed (by bob)")
+        added = self.win("4719", {"SubjectUserName": "X$", "CategoryId": "%%8273", "AuditPolicyChanges": "%%8449"})
+        self.assertEqual(added.severity, "WARNING")
+
+    def test_group_member_added_names_the_member(self) -> None:
+        ev = self.win("4732", {"TargetUserName": "Administrators", "SubjectUserName": "bob",
+                               "MemberName": "CN=Jane\\, Doe,CN=Users,DC=lab,DC=local", "MemberSid": "S-1-5-21-1"})
+        self.assertEqual(ev.username, "Jane, Doe")
+        self.assertEqual(ev.summary, "Member Added to Local Group: Jane, Doe added to Administrators (by bob)")
+        local = self.win("4732", {"TargetUserName": "Administrators", "MemberName": "-", "MemberSid": "S-1-5-21-9"})
+        self.assertEqual(local.username, "S-1-5-21-9")              # unknown SID, not this machine: kept
+        self.win("4720", {"TargetUserName": "new.admin", "TargetSid": "S-1-5-21-77-1009", "SubjectUserName": "bob"})
+        later = self.win("4732", {"TargetUserName": "Administrators", "MemberName": "-", "MemberSid": "S-1-5-21-77-1009"})
+        self.assertEqual(later.username, "new.admin")               # name learned from the 4720 event
+
+    @unittest.skipUnless(sys.platform == "win32", "local SID lookup is Windows-only")
+    def test_group_member_sid_resolved_on_this_machine(self) -> None:
+        from src.engines.parsers import local_hostname
+        ev = WindowsLogParser().parse(RawRecord(kind="windows", payload={
+            "EventID": "4732", "SystemTime": "2026-12-03T00:00:00Z", "Channel": "Security",
+            "Computer": local_hostname(), "EventData": {"TargetUserName": "Remote Desktop Users", "MemberName": "-",
+                                                        "MemberSid": "S-1-5-32-544"}}))
+        self.assertEqual(ev.username, "Administrators")             # well-known SID, resolvable everywhere
+
+    def test_sysmon_process_access_and_registry_set(self) -> None:
+        sm = "Microsoft-Windows-Sysmon"
+        ev = parse_record(RawRecord(kind="windows", payload={
+            "EventID": "10", "SystemTime": "2026-12-03T00:00:00Z", "Channel": "Microsoft-Windows-Sysmon/Operational",
+            "Computer": "X", "Provider": sm, "EventData": {
+                "SourceImage": "C:\\Tools\\t.exe", "TargetImage": "C:\\Windows\\system32\\lsass.exe",
+                "GrantedAccess": "0x1010", "SourceUser": "LAB\\bob", "SourceProcessId": "42"}}))
+        self.assertEqual((ev.event_id, ev.category, ev.username, ev.pid), ("SYSMON-10", "Process Access", "bob", 42))
+        self.assertEqual(ev.summary, "t.exe opened lsass.exe (access 0x1010)")
+        reg = parse_record(RawRecord(kind="windows", payload={
+            "EventID": "13", "SystemTime": "2026-12-03T00:00:00Z", "Channel": "Microsoft-Windows-Sysmon/Operational",
+            "Computer": "X", "Provider": sm, "EventData": {
+                "TargetObject": "HKU\\S-1\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\x", "Details": "C:\\a.exe",
+                "Image": "C:\\Windows\\regedit.exe", "User": "LAB\\bob"}}))
+        self.assertEqual((reg.event_id, reg.category, reg.process), ("SYSMON-13", "Registry", "regedit.exe"))
+        self.assertIn("CurrentVersion\\Run\\x = C:\\a.exe", reg.summary)
+
+    def test_defender_events(self) -> None:
+        df, ch = "Microsoft-Windows-Windows Defender", "Microsoft-Windows-Windows Defender/Operational"
+        det = self.win("1117", {"Threat Name": "Trojan:Win32/X", "Action Name": "Quarantine",
+                                "Path": "file:_C:\\Users\\bob\\Downloads\\a.exe; process:_pid:12,ProcessStart:1",
+                                "Detection User": "LAB\\bob", "Process Name": "Unknown"}, channel=ch, provider=df)
+        self.assertEqual((det.file_path, det.username, det.process, det.category),
+                         ("C:\\Users\\bob\\Downloads\\a.exe", "bob", None, "Malware"))
+        self.assertEqual(det.summary, "Microsoft Defender detected Trojan:Win32/X in C:\\Users\\bob\\Downloads\\a.exe "
+                                      "(action: Quarantine)")
+        arc = self.win("1116", {"Threat Name": "T", "Path": "containerfile:_C:\\d\\x.zip; file:_C:\\d\\x.zip->a.exe"},
+                       channel=ch, provider=df)
+        self.assertEqual(arc.file_path, "C:\\d\\x.zip")
+        off = self.win("5001", {}, channel=ch, provider=df)
+        self.assertEqual((off.severity, off.event_label), ("HIGH", "Defender Real-time Protection Disabled"))
+        cfg = self.win("5007", {"Old Value": "HKLM\\...\\X = 0x1", "New Value": ""}, channel=ch, provider=df)
+        self.assertEqual(cfg.summary, "Defender setting changed: removed HKLM\\...\\X = 0x1")
+        # the same ids from another provider are not Defender events
+        self.assertNotEqual(self.win("1116", {"Threat Name": "T"}, channel="Application", provider="Other").category,
+                            "Malware")
 
     def test_dict_payload(self) -> None:
         ev = WindowsLogParser().parse(RawRecord(kind="windows", payload={

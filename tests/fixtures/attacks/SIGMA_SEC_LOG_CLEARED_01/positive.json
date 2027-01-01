@@ -1,0 +1,27 @@
+{
+  "rule_id": "SIGMA_SEC_LOG_CLEARED_01",
+  "expect": {
+    "rule_id": "SIGMA_SEC_LOG_CLEARED_01",
+    "count": 1,
+    "severity": "HIGH",
+    "techniques": [
+      "T1070.001"
+    ]
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 1102,
+      "channel": "Security",
+      "provider": "Microsoft-Windows-Eventlog",
+      "level": 4,
+      "userdata": {
+        "SubjectUserSid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+        "SubjectUserName": "j.doe",
+        "SubjectDomainName": "LAB-PC-04",
+        "SubjectLogonId": "0x3a1f2"
+      }
+    }
+  ]
+}

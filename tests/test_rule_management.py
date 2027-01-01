@@ -323,7 +323,7 @@ EXPECTED = {
     "corr_temporal.yml": ("unsupported", "'temporal' correlations are not supported"),
     "corr_bad_reference.yml": ("invalid", "no loaded rule named or with id 'rule_that_does_not_exist'"),
     "agg_count_by_ip.yml": ("unsupported", "aggregation conditions"),
-    "registry_run_key.yml": ("unsupported", "'registry_set' events are not collected"),
+    "registry_run_key.yml": ("loaded", None),                  # Sysmon 13 is parsed since Phase 5B
     "remote_thread.yml": ("unsupported", "'create_remote_thread' events are not collected"),
     "proc_expand_admins.yml": ("unsupported", "modifier 'expand' is not supported"),
     "proc_fieldref.yml": ("unsupported", "modifier 'fieldref' is not supported"),
@@ -418,15 +418,15 @@ class RegistryTests(_EngineCase):
     def test_import_reports_each_file_and_audits(self) -> None:
         src = self.tmp / "incoming"
         write_rules(src, "spray.yml", BASE + corr_doc())
-        shutil.copy(SAMPLES / "registry_run_key.yml", src / "registry_run_key.yml")
+        shutil.copy(SAMPLES / "remote_thread.yml", src / "remote_thread.yml")
         shutil.copy(SAMPLES / "bad_yaml.yml", src / "bad_yaml.yml")
         (src / "notes.txt").write_text("not a rule")
-        res = self.reg.import_paths([str(src / "spray.yml"), str(src / "registry_run_key.yml"),
+        res = self.reg.import_paths([str(src / "spray.yml"), str(src / "remote_thread.yml"),
                                      str(src / "bad_yaml.yml"), str(src / "notes.txt")], "tester")
         self.assertEqual((res.copied, res.replaced), (3, 0))
         self.assertEqual(res.states, {"loaded": 2, "unsupported": 1, "invalid": 1})
         self.assertEqual(len(res.skipped), 1)
-        self.assertEqual({p["file"] for p in res.problems}, {"registry_run_key.yml", "bad_yaml.yml"})
+        self.assertEqual({p["file"] for p in res.problems}, {"remote_thread.yml", "bad_yaml.yml"})
         self.assertTrue((self.custom / "spray.yml").exists())
         self.assertIn("SPRAY_SIGMA_01", [r.rule_id for r in self.eng.rules], "live without restart")
         rows = self.rows()
@@ -436,7 +436,7 @@ class RegistryTests(_EngineCase):
         bad = rows[f"file:{self.custom / 'bad_yaml.yml'}"]
         self.assertEqual((bad["state"], bad["line"]), ("Invalid", 4))
         self.assertFalse(bad["error"].startswith("bad_yaml.yml"), "file name is shown separately")
-        unsup = rows[f"file:{self.custom / 'registry_run_key.yml'}"]
+        unsup = rows[f"file:{self.custom / 'remote_thread.yml'}"]
         self.assertEqual(unsup["state"], "Unsupported")
         audit = self.db.list_audit(5)
         self.assertEqual(audit[0].action, "RULES_IMPORT")

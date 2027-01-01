@@ -1,0 +1,51 @@
+title: Signed Binary Proxy Execution
+id: 5d8f3b4c-0e6a-4c1d-e3f4-7a8b9c0d1e33
+status: stable
+description: mshta, regsvr32 or rundll32 ran script from a URL or a javascript/vbscript string, or certutil decoded a file.
+author: Cerberus SIEM
+level: high
+tags:
+  - attack.defense_evasion
+  - attack.t1218
+  - attack.t1140
+logsource:
+  product: windows
+  category: process_creation
+detection:
+  mshta:
+    Image|endswith: '\mshta.exe'
+    CommandLine|contains:
+      - 'http://'
+      - 'https://'
+      - 'javascript:'
+      - 'vbscript:'
+  regsvr32:
+    Image|endswith: '\regsvr32.exe'
+    CommandLine|contains|windash:
+      - '-i:http'
+      - '-i:"http'
+      - 'scrobj'
+  rundll32:
+    Image|endswith: '\rundll32.exe'
+    CommandLine|contains:
+      - 'javascript:'
+      - 'RunHTMLApplication'
+      - 'http://'
+      - 'https://'
+  certutil_decode:
+    Image|endswith: '\certutil.exe'
+    CommandLine|contains|windash:
+      - '-decode '
+      - '-decodehex '
+  condition: mshta or regsvr32 or rundll32 or certutil_decode
+falsepositives:
+  - Legacy intranet HTML applications started with mshta from a web server
+cerberus:
+  rule_id: SIGMA_LOLBIN_PROXY_01
+  summary: 'Signed binary used to run or decode code on {host}{by_user}: {command_line}'
+  guidance:
+    what: Signed Windows programs can fetch and run attacker scripts; because they are trusted, simple allow-listing does not stop them.
+    steps:
+      - Read the URL or decoded file in the command line and block the source.
+      - Find the parent process (often a document or a shortcut file).
+      - Scan any decoded or downloaded file and isolate the host if it ran.

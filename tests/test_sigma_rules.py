@@ -53,6 +53,42 @@ class ModifierTests(unittest.TestCase):
         self.assertTrue(hit(rule("s:\n  CommandLine|endswith: '/ALL'\ncondition: s"), ev(CMD)))
         self.assertFalse(hit(rule("s:\n  CommandLine|startswith: 'whoami'\ncondition: s"), ev(CMD)))
 
+    def test_literal_fast_path_matches_like_the_regex_path(self) -> None:
+        # plain literals use a substring test; a wildcard inside the value keeps the regex path
+        e = ev({"CommandLine": "line one\nWhoAmI /ALL\nline three"})
+        for detection, want in (("CommandLine|contains: 'whoami /all'", True),
+                                ("CommandLine|contains|cased: 'whoami'", False),
+                                ("CommandLine|contains|cased: 'WhoAmI'", True),
+                                ("CommandLine|startswith: 'LINE ONE'", True),
+                                ("CommandLine|endswith: 'THREE'", True),
+                                ("CommandLine|contains: 'whoami*three'", True),
+                                ("CommandLine|contains: 'whoami?/all'", True),
+                                ("CommandLine|contains: 'whoami*nope'", False)):
+            with self.subTest(detection):
+                self.assertEqual(hit(rule(f"s:\n  {detection}\ncondition: s"), e), want)
+        a, b = "x" * 50 + "NEEDLE", "x" * 50 + "other"       # lowercase cache must not leak across texts
+        r = rule("s:\n  CommandLine|contains: 'needle'\ncondition: s")
+        self.assertEqual([hit(r, ev({"CommandLine": t})) for t in (a, b, a)], [True, False, True])
+
+    def test_linux_rule_indexed_by_program(self) -> None:
+        text = textwrap.dedent("""\
+            title: Useradd
+            logsource:
+              product: linux
+              service: auth
+            detection:
+              program:
+                event_id: useradd
+              keywords:
+                - 'new user'
+              condition: program and keywords
+            level: low
+            """)
+        (r,) = sg.load_rule_text(text, "u.yml")
+        self.assertEqual(r.dispatch, [("Linux", None, "useradd")])
+        (any_prog,) = sg.load_rule_text(text.replace("program and keywords", "program or keywords"), "u.yml")
+        self.assertEqual(any_prog.dispatch, [("Linux", None, None)])     # top-level OR: not narrowed
+
     def test_trailing_backslash_before_added_wildcard(self) -> None:
         # '\System32\' + contains → '*\System32\*': the backslash stays literal, the '*' stays a wildcard.
         self.assertTrue(hit(rule("s:\n  Image|contains: '\\System32\\'\ncondition: s"), ev(CMD)))
@@ -154,8 +190,8 @@ class InvalidRuleTests(unittest.TestCase):
         self.rejects(good.replace("condition: s", "condition: s | count() > 5"), "aggregation")
         self.rejects(good.replace("condition: s", "condition: s and"), "ends unexpectedly")
         self.rejects(good + "level: severe\n", "unknown level")
-        self.rejects(good.replace("category: process_creation", "category: registry_set"),
-                     "logsource.category: 'registry_set' events are not collected")
+        self.rejects(good.replace("category: process_creation", "category: image_load"),
+                     "logsource.category: 'image_load' events are not collected")
         self.rejects("title: T\nlogsource: {}\n", "missing required key 'detection'")
         self.rejects(good + "cerberus:\n  requires: [teleport]\n", "unknown telemetry flag")
 
@@ -172,20 +208,25 @@ class InvalidRuleTests(unittest.TestCase):
 
     def test_well_formed_technique_outside_catalogue_loads(self) -> None:
         good = ("title: T\nlogsource:\n  category: process_creation\ndetection:\n  s:\n    Image: x\n"
-                "  condition: s\ntags:\n  - attack.credential_access\n  - attack.t1003.001\n")
+                "  condition: s\ntags:\n  - attack.credential_access\n  - attack.t1558.003\n")
         (r,) = sg.load_rule_text(good, "lsass.yml")
-        self.assertEqual(r.unknown_techniques, ["T1003.001"])
-        self.assertEqual([(t.technique_id, t.tactic) for t in r.mitre], [("T1003.001", "credential-access")])
+        self.assertEqual(r.unknown_techniques, ["T1558.003"])
+        self.assertEqual([(t.technique_id, t.tactic) for t in r.mitre], [("T1558.003", "credential-access")])
 
 
 class BuiltinRuleTests(unittest.TestCase):
     def test_all_builtin_rules_load(self) -> None:
         report = sg.load_rule_dirs([(paths.BUILTIN_SIGMA_DIR, True)])
         self.assertEqual(report.errors, [])
-        self.assertEqual(len(report.rules), len(list(paths.BUILTIN_SIGMA_DIR.glob("*.yml"))))
+        files = {p.name for p in paths.BUILTIN_SIGMA_DIR.glob("*.yml")}
+        self.assertEqual({Path(r.path).name for r in report.rules}, files)
         for r in report.rules:
-            self.assertTrue(r.mitre and not r.unknown_techniques, r.rule_id)
             self.assertTrue(r.builtin)
+            if getattr(r, "generate", True) is False and not hasattr(r, "rule_refs"):
+                # building block of a correlation: raises no alert, so it carries no ATT&CK tag
+                self.assertFalse(r.mitre, r.rule_id)
+                continue
+            self.assertTrue(r.mitre and not r.unknown_techniques, r.rule_id)
 
 
 PLAIN = """\
@@ -222,7 +263,7 @@ class NoExtensionBlockTests(unittest.TestCase):
 
     def test_inferred_defaults(self) -> None:
         (r,) = sg.load_rule_text(PLAIN, "whoami.yml")
-        self.assertEqual(r.category, "Custom Detection")            # discovery has no dedicated category
+        self.assertEqual(r.category, "Discovery")                   # from the tactic tag
         self.assertEqual(r.requires, ["cmdline_auditing|sysmon"])   # from logsource category
         self.assertEqual(r.dedup_key, "{rule_id}|{host}|{user}")
         self.assertEqual(r.cooldown_seconds, 300)
@@ -254,7 +295,7 @@ class NoExtensionBlockTests(unittest.TestCase):
         mine = [p for p in out.alerts if p.alert.rule_id == "SIGMA_0F0E0D0C"]
         self.assertEqual(len(mine), 1)                               # 2nd hit inside the 300 s cooldown
         a = mine[0].alert
-        self.assertEqual((a.severity, a.category, a.severity_score), ("LOW", "Custom Detection", 30))
+        self.assertEqual((a.severity, a.category, a.severity_score), ("LOW", "Discovery", 30))
         self.assertEqual(a.summary, "Whoami Discovery on LAB-PC-04 by j.doe")
         self.assertEqual(a.dedup_key, "SIGMA|SIGMA_0F0E0D0C|LAB-PC-04|j.doe")
         self.assertEqual(json.loads(a.evidence_json)["guidance"]["what"], "whoami run with /all.")

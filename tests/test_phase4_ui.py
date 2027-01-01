@@ -1,5 +1,5 @@
-"""Phase 4 UI (offscreen): Log Explorer column choice persists, the coverage page renders and a tile
-opens Alerts filtered to it, and the group / link dialogs return what the analyst picked."""
+"""Phase 4 UI (offscreen): Log Explorer column choice persists, Settings has the expected tabs, and the
+group / link dialogs return what the analyst picked."""
 from __future__ import annotations
 
 import json
@@ -86,25 +86,16 @@ class LogColumnTests(UiCase):
         self.assertFalse(v2.table.isColumnHidden(pid))
 
 
-class CoverageViewTests(UiCase):
-    def test_renders_and_tile_opens_alerts(self) -> None:
-        from src.ui.views.coverage_view import CoverageView, TechniqueTile
-        self.db.insert_alert(alert(80))
-        self.db.insert_alert(alert(40, "T1110.003"))
-        v = CoverageView(self.ctx)
-        self.widgets.append(v)
-        got: list[dict] = []
-        v.request_alerts.connect(got.append)
-        v.resize(1400, 900)
-        v.show()
-        v.reload()
-        pump(lambda: bool(v.findChildren(TechniqueTile)))
-        tiles = {(t.tile.tactic, t.tile.technique_id): t for t in v.findChildren(TechniqueTile)}
-        self.assertIn(("credential-access", "T1110"), tiles)
-        self.assertEqual(tiles[("credential-access", "T1110")].tile.alerts, 2)
-        self.assertEqual(v.stat_alerts.value.text(), "2")
-        tiles[("credential-access", "T1110")].clicked.emit()
-        self.assertEqual(got, [{"tactic": "credential-access", "technique": "T1110", "time": "all"}])
+class SettingsTabsTests(UiCase):
+    def test_settings_has_no_threat_coverage_tab(self) -> None:
+        from src.engines.retention import RetentionManager
+        from src.ui.main_window import PAGE_SPECS
+        from src.ui.views.settings_view import SettingsView
+        self.assertNotIn("coverage", [k for k, *_ in PAGE_SPECS])
+        s = SettingsView(self.ctx, RetentionManager(self.db, self.ctx.config))
+        self.widgets.append(s)
+        names = [s.tabs.tabText(i).replace("&&", "&") for i in range(s.tabs.count())]
+        self.assertEqual(names, ["Detection & Rules", "Collection & Remote Agent", "Storage & Audit", "AI Triage"])
 
 
 class IncidentDialogTests(UiCase):

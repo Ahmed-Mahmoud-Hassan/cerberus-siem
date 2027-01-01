@@ -1,0 +1,33 @@
+{
+  "rule_id": "SIGMA_LOLBIN_PROXY_01",
+  "expect": {
+    "rule_id": "SIGMA_LOLBIN_PROXY_01",
+    "count": 0
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 4688,
+      "data": {
+        "SubjectUserName": "j.doe",
+        "NewProcessId": "0x1f4c",
+        "NewProcessName": "C:\\Windows\\System32\\mshta.exe",
+        "CommandLine": "mshta.exe \"C:\\Program Files\\Vendor\\help.hta\"",
+        "ParentProcessName": "C:\\Windows\\explorer.exe"
+      }
+    },
+    {
+      "kind": "windows",
+      "t": 5,
+      "event_id": 4688,
+      "data": {
+        "SubjectUserName": "j.doe",
+        "NewProcessId": "0x1f4c",
+        "NewProcessName": "C:\\Windows\\System32\\certutil.exe",
+        "CommandLine": "certutil.exe -hashfile C:\\Temp\\a.zip SHA256",
+        "ParentProcessName": "C:\\Windows\\explorer.exe"
+      }
+    }
+  ]
+}

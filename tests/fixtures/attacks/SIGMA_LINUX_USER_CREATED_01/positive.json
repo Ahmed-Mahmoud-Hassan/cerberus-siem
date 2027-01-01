@@ -1,0 +1,17 @@
+{
+  "rule_id": "SIGMA_LINUX_USER_CREATED_01",
+  "expect": {
+    "rule_id": "SIGMA_LINUX_USER_CREATED_01",
+    "count": 1,
+    "severity": "MEDIUM",
+    "techniques": [
+      "T1136.001"
+    ]
+  },
+  "events": [
+    {
+      "kind": "linux",
+      "line": "Jan 15 08:00:00 ubuntu-node-01 useradd[5120]: new user: name=cerberus-tmp, UID=1002, GID=1002, home=/home/cerberus-tmp, shell=/bin/bash, from=/dev/pts/0"
+    }
+  ]
+}

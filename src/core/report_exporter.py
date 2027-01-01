@@ -150,6 +150,51 @@ class _ScanReportPDF(FPDF):
         self.set_line_width(0.2)
 
     # -- building blocks
+    def _fit(self, text: str, w: float, pad: float = 2.5) -> str:
+        """``text`` cut to fit one line of ``w`` mm in the current font (ellipsis when cut)."""
+        text = pdf_safe(text)
+        avail = w - pad
+        if self.get_string_width(text) <= avail:
+            return text
+        lo, hi = 0, len(text)
+        while lo < hi:                                   # longest prefix that fits with "..."
+            mid = (lo + hi + 1) // 2
+            if self.get_string_width(text[:mid].rstrip() + "...") <= avail:
+                lo = mid
+            else:
+                hi = mid - 1
+        return text[:lo].rstrip() + "..."
+
+    def _wrap(self, text: str, w: float, max_lines: int = 4, pad: float = 2.5) -> list[str]:
+        """``text`` wrapped to lines of ``w`` mm (current font); the last line ends in "..." if cut."""
+        words, lines, cur = pdf_safe(text).split(), [], ""
+        avail = w - pad
+        for word in words:
+            while self.get_string_width(word) > avail:   # a single over-long token (paths, base64): hard-split
+                cut = len(word)
+                while cut > 1 and self.get_string_width(word[:cut]) > avail:
+                    cut -= 1
+                if cur:
+                    lines.append(cur)
+                    cur = ""
+                lines.append(word[:cut])
+                word = word[cut:]
+            trial = f"{cur} {word}" if cur else word
+            if self.get_string_width(trial) <= avail:
+                cur = trial
+            else:
+                lines.append(cur)
+                cur = word
+        if cur:
+            lines.append(cur)
+        if len(lines) > max_lines:
+            lines = lines[:max_lines]
+            last = lines[-1]
+            while last and self.get_string_width(last.rstrip() + "...") > avail:
+                last = last[:-1]
+            lines[-1] = last.rstrip() + "..."
+        return lines or [""]
+
     def _badge(self, text: str, x: float | None = None, y: float | None = None, h: float = 5.2,
                key: str | None = None) -> float:
         color = _VERDICT_COLORS.get((key or text).upper(), _MUTED)
@@ -248,14 +293,13 @@ class _ScanReportPDF(FPDF):
             self.set_font("Helvetica", "", 8)
             self.cell(cols[0][1], 7, str(i))
             self.set_font("Courier", "", 8)
-            name = r.file_name if len(r.file_name) <= 34 else r.file_name[:31] + "..."
-            self.cell(cols[1][1], 7, pdf_safe(name))
+            self.cell(cols[1][1], 7, self._fit(r.file_name, cols[1][1]))
             x = self.get_x()
             self._badge(r.verdict, x, y + 0.9)
             self.set_xy(x + cols[2][1], y)
             self.set_text_color(*_TEXT_DARK)
             self.set_font("Helvetica", "", 8)
-            self.cell(cols[3][1], 7, pdf_safe(r.file_type[:28]))
+            self.cell(cols[3][1], 7, self._fit(r.file_type, cols[3][1]))
             self.cell(cols[4][1], 7, format_size(r.file_size), align="R")
             self.set_font("Courier", "", 8)
             self.cell(cols[5][1], 7, f"{r.duration_ms / 1000:.2f}s", align="R")
@@ -399,39 +443,52 @@ class _AlertsPDF(_ScanReportPDF):
                 ("SOURCE", 26), ("STATUS", 24), ("DETECTED AT", 36)]
         cols[4] = ("TRIGGER SUMMARY", self.epw - sum(w for _, w in cols))
         self._header_row(cols)
+        line_h = 3.8
         for i, a in enumerate(self.alerts):
-            if self.will_page_break(8):
+            # the trigger summary wraps (up to 4 lines); every other column is one line cut to its width
+            self.set_font("Helvetica", "", 8)
+            lines = self._wrap(strip_requirement_codes(a.summary), cols[4][1])
+            row_h = max(8.0, len(lines) * line_h + 3.0)
+            if self.will_page_break(row_h):
                 self.add_page(orientation="L")
                 self._header_row(cols)
             y = self.get_y()
             if a.severity == "CRITICAL":
                 self.set_fill_color(254, 226, 226)
-                self.rect(self.l_margin, y, self.epw, 8, style="F")
+                self.rect(self.l_margin, y, self.epw, row_h, style="F")
             elif i % 2:
                 self.set_fill_color(248, 250, 252)
-                self.rect(self.l_margin, y, self.epw, 8, style="F")
+                self.rect(self.l_margin, y, self.epw, row_h, style="F")
+            x = self.l_margin
             self.set_text_color(*_TEXT_DARK)
             self.set_font("Courier", "B", 8)
-            self.cell(cols[0][1], 8, pdf_safe(a.display_id))
-            x = self.get_x()
-            self._badge(a.severity, x, y + 1.4)
-            self.set_xy(x + cols[1][1], y)
+            self.set_xy(x, y)
+            self.cell(cols[0][1], row_h, self._fit(a.display_id, cols[0][1]))
+            x += cols[0][1]
+            self._badge(a.severity, x, y + (row_h - 5.2) / 2)
+            x += cols[1][1]
             self.set_text_color(*_TEXT_DARK)
             self.set_font("Helvetica", "", 8)
-            self.cell(cols[2][1], 8, pdf_safe(a.category))
+            self.set_xy(x, y)
+            self.cell(cols[2][1], row_h, self._fit(a.category, cols[2][1]))
+            x += cols[2][1]
             p = _primary_tag(a)
             self.set_font("Courier", "", 8)
-            self.cell(cols[3][1], 8, pdf_safe(p.technique_id if p else "-"))
+            self.cell(cols[3][1], row_h, self._fit(p.technique_id if p else "-", cols[3][1]))
+            x += cols[3][1]
             self.set_font("Helvetica", "", 8)
-            text = strip_requirement_codes(a.summary)
-            summary = text if len(text) <= 85 else text[:82] + "..."
-            self.cell(cols[4][1], 8, pdf_safe(summary))
-            self.cell(cols[5][1], 8, pdf_safe(a.source))
+            top = y + (row_h - len(lines) * line_h) / 2
+            for n, line in enumerate(lines):
+                self.set_xy(x, top + n * line_h)
+                self.cell(cols[4][1], line_h, line)
+            x += cols[4][1]
+            self.set_xy(x, y)
+            self.cell(cols[5][1], row_h, self._fit(a.source, cols[5][1]))
             status = ("Historical" if a.origin == "import" else "New Alert") if a.status == "Open" else a.status
-            self.cell(cols[6][1], 8, pdf_safe(status))
+            self.cell(cols[6][1], row_h, self._fit(status, cols[6][1]))
             self.set_font("Courier", "", 8)
-            self.cell(cols[7][1], 8, _iso(a.created_at))
-            self.ln()
+            self.cell(cols[7][1], row_h, _iso(a.created_at))
+            self.set_xy(self.l_margin, y + row_h)
         if not self.alerts:
             self.set_font("Helvetica", "I", 9)
             self.cell(0, 8, "No alerts match the active filters.")

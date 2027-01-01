@@ -28,6 +28,15 @@ EXPECTED_RULES = {
     "SIGMA_PS_CRADLE_01", "SIGMA_OFFICE_SHELL_01", "SIGMA_SCHTASK_4698_01", "SIGMA_SCHTASKS_CREATE_01",
     "SIGMA_CRONTAB_01", "SIGMA_RUNKEY_REG_01", "SIGMA_RUNKEY_PS_01", "SIGMA_STARTUP_FILE_01", "TEMP_EXEC_01",
     "SIGMA_DOWNLOAD_CMD_01", "SIGMA_PS_DOWNLOAD_01",
+    # Phase 5A
+    "SIGMA_SEC_LOG_CLEARED_01", "SIGMA_EVENTLOG_CLEARED_01", "SIGMA_AUDIT_POLICY_01", "SIGMA_SERVICE_SUSPICIOUS_01",
+    "SIGMA_PSEXEC_SERVICE_01", "SIGMA_LOCAL_ACCOUNT_01", "SIGMA_PRIV_GROUP_ADD_01", "SIGMA_ACCOUNT_LOCKOUT_01",
+    "SIGMA_ADMIN_SHARE_01", "SIGMA_PS_OBFUSCATION_01", "SIGMA_AMSI_TAMPER_01", "SIGMA_DEFENDER_TAMPER_PS_01",
+    "SIGMA_SUDO_FAILURES_01", "SIGMA_LINUX_USER_CREATED_01",
+    # Phase 5B
+    "SIGMA_RECOVERY_INHIBIT_01", "SIGMA_SAM_HIVE_SAVE_01", "SIGMA_LSASS_ACCESS_01", "SIGMA_LSASS_DUMP_CMD_01",
+    "SIGMA_RUNKEY_SYSMON_01", "SIGMA_RECON_BURST_01", "SIGMA_LOLBIN_PROXY_01", "SIGMA_SCRIPT_USER_FOLDER_01",
+    "SIGMA_SCRIPT_HOST_NET_01", "SIGMA_DEFENDER_DISABLED_01", "SIGMA_DEFENDER_DETECTION_01",
 }
 
 
@@ -141,6 +150,28 @@ class PipelineScoringTests(unittest.TestCase):
         for a in alerts:
             self.assertTrue(a.mitre, f"{a.rule_id} alert has no ATT&CK tag")
             self.assertTrue(breakdown_of(a), f"{a.rule_id} alert has no score breakdown")
+
+    def test_defender_detection_links_open_alert_on_same_file(self) -> None:
+        from tests.attack_fixtures import _defender
+        path = "C:\\Users\\j.doe\\Downloads\\setup_fixture.exe"
+        self.run_batch(load_events({"events": [{"kind": "file", "t": 0, "path": path}]}))
+        (temp,) = self.db.query_alerts(AlertFilter())
+        self.assertEqual(temp.rule_id, "TEMP_EXEC_01")
+        other = "C:\\Users\\j.doe\\Downloads\\other.exe"
+        self.run_batch(load_events({"events": [
+            _defender(10, 1116, **{"Threat Name": "Trojan:Win32/Fixture", "Path": f"file:_{path}",
+                                   "Detection User": "LAB\\j.doe"}),
+            _defender(12, 1116, **{"Threat Name": "Trojan:Win32/Fixture", "Path": f"file:_{other}"})]}))
+        by_path = {a.file_path: a for a in self.db.query_alerts(AlertFilter()) if a.rule_id.startswith("SIGMA_DEFENDER")}
+        linked, alone = by_path[path], by_path[other]
+        self.assertEqual(linked.category, "Malware (Defender)")
+        temp_notes = [n.body for n in self.db.list_notes(temp.id)]
+        self.assertTrue(any(linked.display_id in b and "same file" in b for b in temp_notes), temp_notes)
+        self.assertTrue(any(temp.display_id in n.body for n in self.db.list_notes(linked.id)))
+        self.assertFalse(any("Same file as" in n.body for n in self.db.list_notes(alone.id)))
+        # a resolved alert on the file is not linked
+        self.ctrl.set_status(temp.id, "Resolved")
+        self.assertEqual(self.ctrl.link_same_file(linked.id), [])
 
     def test_attack_chain_modifier_from_stored_alerts(self) -> None:
         # Execution + persistence alerts on the same host, then a third tactic → +15 attack chain.

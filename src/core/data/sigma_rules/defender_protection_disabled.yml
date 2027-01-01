@@ -1,0 +1,43 @@
+title: Microsoft Defender Protection Disabled
+id: 8a1c6e7f-3b9d-4f4a-b6c7-0d1e2f3a4b36
+status: stable
+description: Defender reported real-time protection off (5001), or a configuration change (5007) that adds an exclusion or switches a protection off.
+author: Cerberus SIEM
+level: high
+tags:
+  - attack.defense_evasion
+  - attack.t1562.001
+logsource:
+  product: windows
+  service: windefend
+detection:
+  selection:
+    EventID:
+      - 5001
+      - 5007
+  rtp_off:
+    EventID: 5001
+  exclusion_added:
+    NewValue|contains: '\Exclusions\'
+  protection_off:
+    NewValue|contains:
+      - '\DisableRealtimeMonitoring = 0x1'
+      - '\DisableBehaviorMonitoring = 0x1'
+      - '\DisableIOAVProtection = 0x1'
+      - '\DisableOnAccessProtection = 0x1'
+      - '\DisableScriptScanning = 0x1'
+      - '\DisableAntiSpyware = 0x1'
+      - '\DisableAntiVirus = 0x1'
+      - '\Features\TamperProtection = 0x4'
+  condition: selection and (rtp_off or exclusion_added or protection_off)
+falsepositives:
+  - Administrators adding an exclusion for a known application
+cerberus:
+  rule_id: SIGMA_DEFENDER_DISABLED_01
+  summary: 'Defender protection weakened on {host}: {summary}'
+  guidance:
+    what: With real-time protection off or a folder excluded, malware can run there without being scanned.
+    steps:
+      - Run 'Get-MpPreference' on the host and review the Disable* settings and exclusion lists.
+      - Undo changes nobody can explain and run a full scan.
+      - Turn on tamper protection so these settings cannot be changed by a script.

@@ -1,0 +1,32 @@
+title: SAM or SECURITY Hive Saved
+id: 9d2f7b8c-4e0a-4c5d-e7f8-1a2b3c4d5e27
+status: stable
+description: reg.exe saved or exported the whole SAM, SECURITY or SYSTEM hive, which together hold the local password hashes.
+author: Cerberus SIEM
+level: high
+tags:
+  - attack.credential_access
+  - attack.t1003.002
+logsource:
+  product: windows
+  category: process_creation
+detection:
+  reg:
+    Image|endswith: '\reg.exe'
+    CommandLine|contains:
+      - ' save '
+      - ' export '
+  hive:
+    CommandLine|re|i: '\b(hklm|hkey_local_machine)\\(sam|security|system)(\s|"|$)'
+  condition: reg and hive
+falsepositives:
+  - Forensic or backup tools collecting registry hives
+cerberus:
+  rule_id: SIGMA_SAM_HIVE_SAVE_01
+  summary: 'Registry hive saved on {host}{by_user}: {command_line}'
+  guidance:
+    what: With the SAM and SYSTEM hives an attacker can extract every local account's password hash offline.
+    steps:
+      - Find and delete the saved hive files (the path is in the command line).
+      - Check whether the files were copied off the host.
+      - Reset the local administrator password and any account that shares it.

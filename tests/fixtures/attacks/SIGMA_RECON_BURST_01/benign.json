@@ -1,0 +1,57 @@
+{
+  "rule_id": "SIGMA_RECON_BURST_01",
+  "expect": {
+    "rule_id": "SIGMA_RECON_BURST_01",
+    "count": 0
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 4688,
+      "data": {
+        "SubjectUserName": "j.doe",
+        "NewProcessId": "0x1f4c",
+        "NewProcessName": "C:\\Windows\\System32\\whoami.exe",
+        "CommandLine": "whoami",
+        "ParentProcessName": "C:\\Windows\\explorer.exe"
+      }
+    },
+    {
+      "kind": "windows",
+      "t": 20,
+      "event_id": 4688,
+      "data": {
+        "SubjectUserName": "j.doe",
+        "NewProcessId": "0x1f4c",
+        "NewProcessName": "C:\\Windows\\System32\\net.exe",
+        "CommandLine": "net use",
+        "ParentProcessName": "C:\\Windows\\explorer.exe"
+      }
+    },
+    {
+      "kind": "windows",
+      "t": 20.1,
+      "event_id": 4688,
+      "data": {
+        "SubjectUserName": "j.doe",
+        "NewProcessId": "0x1f4c",
+        "NewProcessName": "C:\\Windows\\System32\\net1.exe",
+        "CommandLine": "C:\\Windows\\system32\\net1 use",
+        "ParentProcessName": "C:\\Windows\\System32\\net.exe"
+      }
+    },
+    {
+      "kind": "windows",
+      "t": 45,
+      "event_id": 4688,
+      "data": {
+        "SubjectUserName": "j.doe",
+        "NewProcessId": "0x1f4c",
+        "NewProcessName": "C:\\Windows\\System32\\ipconfig.exe",
+        "CommandLine": "ipconfig /all",
+        "ParentProcessName": "C:\\Windows\\explorer.exe"
+      }
+    }
+  ]
+}

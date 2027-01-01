@@ -13,6 +13,7 @@ import json
 import os
 import re
 import socket
+import sys
 import time
 import xml.etree.ElementTree as ET
 from abc import ABC, abstractmethod
@@ -161,8 +162,13 @@ class _WinEvent:
     message: str | None
 
     def provider_key(self) -> str:
-        """Sysmon event ids collide with Windows ones, so Sysmon handlers are keyed by provider."""
-        return "sysmon" if self.provider == "Microsoft-Windows-Sysmon" else "*"
+        """Event ids collide across providers (Sysmon, and System-log ids such as 104), so those
+        handlers are keyed by provider; every other handler is keyed "*"."""
+        return _PROVIDER_KEYS.get(self.provider, "*")
+
+
+_PROVIDER_KEYS = {"Microsoft-Windows-Sysmon": "sysmon", "Microsoft-Windows-Eventlog": "eventlog",
+                  "Microsoft-Windows-Windows Defender": "defender"}
 
 
 _FAST_SYSTEM = {
@@ -405,6 +411,71 @@ def _sysmon_network(ev: _WinEvent) -> dict[str, Any]:
                 summary=f"{name} connected to {dst or '?'}" + (f":{port}" if port else ""))
 
 
+def _sysmon_process_access(ev: _WinEvent) -> dict[str, Any]:
+    src, target = _val(ev.data, "SourceImage"), _val(ev.data, "TargetImage")
+    access = _val(ev.data, "GrantedAccess") or "?"
+    user = _val(ev.data, "SourceUser")
+    src_name = PurePath(src).name if src else "unknown"
+    target_name = PurePath(target).name if target else "unknown"
+    return dict(severity="INFO", category="Process Access", event_label="Process Access",
+                process=src_name, file_path=src, pid=_int_or_none(_val(ev.data, "SourceProcessId")),
+                username=user.split("\\")[-1] if user else None, source_ip="Local",
+                summary=f"{src_name} opened {target_name} (access {access})")
+
+
+def _sysmon_registry_set(ev: _WinEvent) -> dict[str, Any]:
+    key = _val(ev.data, "TargetObject") or "unknown key"
+    details = _val(ev.data, "Details") or ""
+    image = _val(ev.data, "Image")
+    user = _val(ev.data, "User")
+    return dict(severity="INFO", category="Registry", event_label="Registry Value Set",
+                process=PurePath(image).name if image else None, file_path=image, source_ip="Local",
+                pid=_int_or_none(_val(ev.data, "ProcessId")),
+                username=user.split("\\")[-1] if user else None,
+                summary=_clip(f"Set {key} = {details}", 160))
+
+
+def _defender_path(raw: str | None) -> str | None:
+    """Defender 'Path': 'file:_C:\\x\\a.exe; process:_pid:1,ProcessStart:2' → 'C:\\x\\a.exe'
+    (the first file / container entry; the inner file of an archive keeps the archive path)."""
+    if not raw:
+        return None
+    for part in raw.split(";"):
+        part = part.strip()
+        m = re.match(r"(?:containerfile|file|webfile):_(.+)", part, re.I)
+        if m:
+            path = m.group(1).split("->")[0].split("|")[0].strip()
+            return path or None
+    return None
+
+
+def _defender_detection(ev: _WinEvent) -> dict[str, Any]:
+    threat = _val(ev.data, "Threat Name") or "unknown threat"
+    path = _defender_path(_val(ev.data, "Path"))
+    user = _val(ev.data, "Detection User")
+    action = _val(ev.data, "Action Name")
+    proc = _val(ev.data, "Process Name")
+    label = "Defender Malware Detected" if ev.event_id == "1116" else "Defender Action Taken"
+    what = f"Microsoft Defender detected {threat}" + (f" in {path}" if path else "")
+    if ev.event_id == "1117" and action:
+        what += f" (action: {action})"
+    return dict(severity="HIGH", category="Malware", event_label=label, file_path=path,
+                process=PurePath(proc).name if proc and proc.lower() != "unknown" else None,
+                username=user.split("\\")[-1] if user else None, source_ip="Local", summary=_clip(what, 200))
+
+
+def _defender_rtp_off(ev: _WinEvent) -> dict[str, Any]:
+    return dict(severity="HIGH", category="Security Audit", event_label="Defender Real-time Protection Disabled",
+                source_ip="Local", summary="Microsoft Defender real-time protection was turned off")
+
+
+def _defender_config(ev: _WinEvent) -> dict[str, Any]:
+    new, old = _val(ev.data, "New Value"), _val(ev.data, "Old Value")
+    change = f"{new}" if new else f"removed {old or 'a setting'}"
+    return dict(severity="INFO", category="Security Audit", event_label="Defender Configuration Changed",
+                source_ip="Local", summary=_clip(f"Defender setting changed: {change}", 200))
+
+
 def _win_scriptblock(ev: _WinEvent) -> dict[str, Any] | None:
     script = _val(ev.data, "ScriptBlockText")
     if script is None:
@@ -450,19 +521,96 @@ def _win_share(ev: _WinEvent) -> dict[str, Any]:
 
 def _win_log_cleared(ev: _WinEvent) -> dict[str, Any]:
     user = _val(ev.data, "SubjectUserName")
+    if ev.event_id == "104":   # System log, provider Eventlog: any other log was cleared
+        log = _val(ev.data, "Channel") or "an event"
+        return dict(severity="CRITICAL", category="System", event_label="Event Log Cleared",
+                    username=user, summary=f"The {log} log was cleared by {user or 'unknown'}")
     return dict(severity="CRITICAL", category="System", event_label="Audit Log Cleared",
                 username=user, summary=f"The security audit log was cleared by {user or 'unknown'}")
+
+
+# 4719 carries message-table codes: audit category and the change made
+_AUDIT_CATEGORIES = {
+    "%%8272": "System", "%%8273": "Logon/Logoff", "%%8274": "Object Access", "%%8275": "Privilege Use",
+    "%%8276": "Detailed Tracking", "%%8277": "Policy Change", "%%8278": "Account Management",
+    "%%8279": "DS Access", "%%8280": "Account Logon",
+}
+_AUDIT_CHANGES = {"%%8448": "Success removed", "%%8449": "Success added",
+                  "%%8450": "Failure removed", "%%8451": "Failure added"}
+
+
+def _win_audit_policy(ev: _WinEvent) -> dict[str, Any]:
+    user = _val(ev.data, "SubjectUserName")
+    cat = _val(ev.data, "CategoryId") or ""
+    cat_name = _AUDIT_CATEGORIES.get(cat, cat or "unknown category")
+    raw_changes = _val(ev.data, "AuditPolicyChanges") or ""
+    changes = [_AUDIT_CHANGES.get(c.strip(), c.strip()) for c in raw_changes.split(",") if c.strip()]
+    removed = any("removed" in c.lower() for c in changes)
+    return dict(severity="HIGH" if removed else "WARNING", category="Security Audit",
+                event_label="Audit Policy Changed", username=user,
+                summary=f"Audit policy changed for {cat_name}: {', '.join(changes) or 'no detail'}"
+                        + (f" (by {user})" if user else ""))
 
 
 def _win_account_change(ev: _WinEvent) -> dict[str, Any]:
     labels = {"4720": "User Account Created", "4732": "Member Added to Local Group",
               "4728": "Member Added to Global Group", "4740": "User Account Locked Out"}
-    target = _val(ev.data, "TargetUserName", "MemberName")
     actor = _val(ev.data, "SubjectUserName")
     label = labels[ev.event_id]
-    return dict(severity="HIGH" if ev.event_id in ("4740", "4732", "4728") else "WARNING",
+    if ev.event_id in ("4728", "4732"):
+        # TargetUserName is the group here; the member is a DN (often "-" for local accounts) or a SID
+        group = _val(ev.data, "TargetUserName") or "unknown group"
+        sid = _val(ev.data, "MemberSid")
+        member = _member_name(_val(ev.data, "MemberName")) or _sid_name(sid, ev.computer) or sid
+        return dict(severity="HIGH", category="Account Management", event_label=label, username=member,
+                    summary=f"{label}: {member or 'unknown'} added to {group}" + (f" (by {actor})" if actor else ""))
+    target = _val(ev.data, "TargetUserName")
+    if ev.event_id == "4720" and target:
+        _remember_sid(_val(ev.data, "TargetSid"), target)
+    return dict(severity="HIGH" if ev.event_id == "4740" else "WARNING",
                 category="Account Management", event_label=label, username=target,
                 summary=f"{label}: {target or 'unknown'}" + (f" (by {actor})" if actor else ""))
+
+
+# Local group members are logged by SID only (MemberName "-"). Names come from account-creation
+# events seen earlier (4720 carries both) or, for this machine's own events, a local SID lookup.
+_SID_NAMES: dict[str, str | None] = {}
+_SID_CACHE_MAX = 4096
+
+
+def _remember_sid(sid: str | None, name: str) -> None:
+    if sid and sid.upper().startswith("S-1-"):
+        if len(_SID_NAMES) >= _SID_CACHE_MAX:
+            _SID_NAMES.clear()
+        _SID_NAMES[sid.upper()] = name
+
+
+def _sid_name(sid: str | None, computer: str | None) -> str | None:
+    if not sid or not sid.upper().startswith("S-1-"):
+        return None
+    key = sid.upper()
+    if key in _SID_NAMES:
+        return _SID_NAMES[key]
+    name = None
+    local = (computer or "").split(".")[0].upper() == local_hostname().split(".")[0].upper()
+    if local and sys.platform == "win32":
+        try:
+            import win32security  # type: ignore[import-not-found]
+            name = win32security.LookupAccountSid(None, win32security.ConvertStringSidToSid(sid))[0] or None
+        except Exception:      # deleted account, domain unreachable, no pywin32
+            name = None
+        if len(_SID_NAMES) >= _SID_CACHE_MAX:
+            _SID_NAMES.clear()
+        _SID_NAMES[key] = name
+    return name
+
+
+def _member_name(dn: str | None) -> str | None:
+    """'CN=Jane Doe,OU=Staff,DC=corp,DC=local' → 'Jane Doe'; '-' → None."""
+    if not dn or dn.strip() == "-":
+        return None
+    m = re.match(r"\s*CN=((?:\\,|[^,])+)", dn, re.I)
+    return m.group(1).replace("\\,", ",") if m else dn
 
 
 def _win_generic(ev: _WinEvent) -> dict[str, Any]:
@@ -494,6 +642,8 @@ _WIN_HANDLERS: dict[tuple[str, str], Any] = {
     ("*", "7045"): _win_service_installed,
     ("*", "5140"): _win_share,
     ("*", "1102"): _win_log_cleared,
+    ("eventlog", "104"): _win_log_cleared,
+    ("*", "4719"): _win_audit_policy,
     ("*", "4720"): _win_account_change,
     ("*", "4728"): _win_account_change,
     ("*", "4732"): _win_account_change,
@@ -501,6 +651,12 @@ _WIN_HANDLERS: dict[tuple[str, str], Any] = {
     ("sysmon", "1"): _win_process,
     ("sysmon", "3"): _sysmon_network,
     ("sysmon", "11"): _sysmon_file_create,
+    ("sysmon", "10"): _sysmon_process_access,
+    ("sysmon", "13"): _sysmon_registry_set,
+    ("defender", "1116"): _defender_detection,
+    ("defender", "1117"): _defender_detection,
+    ("defender", "5001"): _defender_rtp_off,
+    ("defender", "5007"): _defender_config,
 }
 # Event ids rendered with a dedicated handler: the collector skips the (slow)
 # EvtFormatMessage call for these.

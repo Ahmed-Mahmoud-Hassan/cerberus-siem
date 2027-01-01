@@ -55,12 +55,18 @@ ALERT_CATEGORIES: tuple[str, ...] = (
     "Temp Executable",
     "Malware (YARA)",
     "Malware (Hash)",
+    "Malware (Defender)",
     "Auth Anomaly",
     "Credential Access",
     "Persistence",
     "Execution",
     "Initial Access",
     "Command and Control",
+    "Defense Evasion",
+    "Privilege Escalation",
+    "Lateral Movement",
+    "Discovery",
+    "Impact",
     "Custom Detection",
     "Manual / Other",
 )
@@ -72,9 +78,10 @@ DASHBOARD_CATEGORY_GROUPS: dict[str, tuple[str, ...]] = {
     "Password Brute-Force": ("Brute-Force Login", "Auth Anomaly"),
     "Encoded Commands": ("Encoded Command",),
     "Suspicious Temp Downloads": ("Temp Executable",),
-    "YARA / Hash Malware Hits": ("Malware (YARA)", "Malware (Hash)"),
+    "YARA / Hash Malware Hits": ("Malware (YARA)", "Malware (Hash)", "Malware (Defender)"),
     "Other ATT&CK Detections": ("Credential Access", "Persistence", "Execution", "Initial Access",
-                                "Command and Control", "Custom Detection"),
+                                "Command and Control", "Defense Evasion", "Privilege Escalation",
+                                "Lateral Movement", "Discovery", "Impact", "Custom Detection"),
 }
 
 INGEST_SOURCES: tuple[str, ...] = ("local_os", "offline_import", "remote_agent")

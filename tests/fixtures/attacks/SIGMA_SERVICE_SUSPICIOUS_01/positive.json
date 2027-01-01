@@ -1,0 +1,27 @@
+{
+  "rule_id": "SIGMA_SERVICE_SUSPICIOUS_01",
+  "expect": {
+    "rule_id": "SIGMA_SERVICE_SUSPICIOUS_01",
+    "count": 1,
+    "severity": "HIGH",
+    "techniques": [
+      "T1543.003"
+    ]
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 7045,
+      "channel": "System",
+      "level": 4,
+      "data": {
+        "ServiceName": "WinUpdateHelper",
+        "ImagePath": "C:\\Users\\Public\\svc_update.exe",
+        "ServiceType": "user mode service",
+        "StartType": "demand start",
+        "AccountName": "LocalSystem"
+      }
+    }
+  ]
+}

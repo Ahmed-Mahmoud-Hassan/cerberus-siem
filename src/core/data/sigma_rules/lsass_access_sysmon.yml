@@ -1,0 +1,48 @@
+title: LSASS Memory Access
+id: 0e3a8c9d-5f1b-4d6e-f8a9-2b3c4d5e6f28
+status: stable
+description: A process outside the Windows and Defender folders opened lsass.exe with memory-read access (Sysmon event 10).
+author: Cerberus SIEM
+level: critical
+tags:
+  - attack.credential_access
+  - attack.t1003.001
+logsource:
+  product: windows
+  category: process_access
+detection:
+  selection:
+    TargetImage|endswith: '\lsass.exe'
+    GrantedAccess|contains:
+      - '0x1010'
+      - '0x1410'
+      - '0x1418'
+      - '0x1438'
+      - '0x143a'
+      - '0x147a'
+      - '0x1f0fff'
+      - '0x1f1fff'
+      - '0x1f2fff'
+      - '0x1f3fff'
+      - '0x1fffff'
+  system:
+    SourceImage|startswith:
+      - 'C:\Windows\System32\'
+      - 'C:\Windows\SysWOW64\'
+      - 'C:\Program Files\Windows Defender\'
+      - 'C:\ProgramData\Microsoft\Windows Defender\Platform\'
+  condition: selection and not system
+falsepositives:
+  - Other security products that inspect LSASS (add their folder to the exclusion)
+cerberus:
+  rule_id: SIGMA_LSASS_ACCESS_01
+  summary: '{SourceImage} read LSASS memory on {host}{by_user}'
+  dedup:
+    key: '{rule_id}|{host}|{SourceImage}'
+    cooldown_seconds: 3600
+  guidance:
+    what: Reading LSASS memory exposes the passwords and hashes of everyone logged on to the host (the Mimikatz technique).
+    steps:
+      - Identify the program in SourceImage and whether it is a known security tool.
+      - If not, isolate the host and look for a dump file (.dmp) it wrote.
+      - Reset the passwords of every account that logged on to this host recently.

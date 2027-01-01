@@ -1,0 +1,24 @@
+{
+  "rule_id": "SIGMA_ACCOUNT_LOCKOUT_01",
+  "expect": {
+    "rule_id": "SIGMA_ACCOUNT_LOCKOUT_01",
+    "count": 1,
+    "severity": "MEDIUM",
+    "techniques": [
+      "T1110"
+    ]
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 4740,
+      "data": {
+        "TargetUserName": "m.chen",
+        "TargetDomainName": "LAB",
+        "CallerComputerName": "WS-22",
+        "SubjectUserName": "LAB-PC-04$"
+      }
+    }
+  ]
+}

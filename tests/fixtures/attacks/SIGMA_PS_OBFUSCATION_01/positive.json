@@ -1,0 +1,26 @@
+{
+  "rule_id": "SIGMA_PS_OBFUSCATION_01",
+  "expect": {
+    "rule_id": "SIGMA_PS_OBFUSCATION_01",
+    "count": 1,
+    "severity": "MEDIUM",
+    "techniques": [
+      "T1027"
+    ]
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 4104,
+      "channel": "Microsoft-Windows-PowerShell/Operational",
+      "level": 5,
+      "data": {
+        "MessageNumber": "1",
+        "MessageTotal": "1",
+        "ScriptBlockText": "$c = -join ([char]87,[char]114,[char]105,[char]116,[char]101,[char]45,[char]72,[char]111,[char]115,[char]116); & $c 'fixture'",
+        "ScriptBlockId": "6e2a5a0c-1111-4a2b-9c3d-0123456789ab"
+      }
+    }
+  ]
+}

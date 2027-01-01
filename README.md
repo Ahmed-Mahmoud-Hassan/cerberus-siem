@@ -11,8 +11,7 @@ Built with Python, PySide6 (Qt) and [YARA-X](https://github.com/VirusTotal/yara-
 - **File Scanner:** queue files or folders and scan them with YARA rules and a SHA-256 blocklist. Results can be exported as PDF reports.
 - **Alerts:** a queue of open, in-progress and resolved incidents with filters (including ATT&CK tactic and technique), CSV/PDF export, and grouping of several alerts into one incident case.
 - **Investigation:** a case view with the timeline of every linked alert, related logs, analyst notes and resolution, plus an **AI Triage Summary** (summary, likely impact, remediation steps) from a local [Ollama](https://ollama.com) model, with a rule-based fallback that works offline.
-- **Threat Coverage:** which telemetry sources this machine collects (and how to enable the rest), and an ATT&CK matrix showing which techniques the loaded rules can detect, which are blind, and how many alerts each has.
-- **Settings:** detection thresholds, YARA and Sigma rule management, log collection and the remote listener, database retention and cleanup, and the AI Triage endpoint (local by default; a non-local endpoint needs an explicit opt-in).
+- **Settings:** an Active Thresholds summary and the **Rule Tuning** dialog (brute force, spraying, valid accounts, encoded PowerShell, Sigma on/off, watched folders and exclusions, auto-scan and score weights, with a raw YAML preview; saves are validated, audited and applied live), YARA and Sigma rule management, which telemetry this machine collects and how to enable the rest, log collection and the remote listener, database retention and cleanup, and the AI Triage endpoint (local by default; a non-local endpoint needs an explicit opt-in).
 
 ### Built-in detections
 
@@ -22,12 +21,13 @@ Built with Python, PySide6 (Qt) and [YARA-X](https://github.com/VirusTotal/yara-
 | Encoded commands | PowerShell `-enc` / Base64 payloads, escalated when they contain keywords such as `IEX` or `DownloadString` |
 | Suspicious temp downloads | Executables and scripts dropped into Temp or Downloads folders, scanned automatically |
 | Malware hits | YARA rule matches or SHA-256 matches against the blocklist |
+| ATT&CK rules | Built-in rules (most of them Sigma rules, viewable in Settings), each tagged with its MITRE ATT&CK technique: password spraying, brute force then success, download cradles, scheduled tasks, run keys and the startup folder, Office apps spawning a shell, crontab edits, cleared event logs, audit policy changes, suspicious and PsExec-style services, new accounts and privileged group changes, account lockouts, remote admin-share access, PowerShell obfuscation, AMSI and Defender tampering, repeated Linux sudo failures and new Linux users; with Sysmon or command-line auditing also shadow-copy deletion, SAM hive and LSASS dumping, reconnaissance bursts, signed-binary proxy execution and script hosts reaching the internet; and Microsoft Defender detections, linked to open alerts on the same file |
 
-Thresholds for all of these live in [`config/thresholds.yaml`](config/thresholds.yaml) and can be changed from the Settings screen without restarting.
+Thresholds for all of these live in [`config/thresholds.yaml`](config/thresholds.yaml) and can be changed from Settings → Rule Tuning without restarting.
 
 ### Log sources
 
-- Windows Event Log: Security, System, Application, PowerShell/Operational and Sysmon/Operational (if Sysmon is installed)
+- Windows Event Log: Security, System, Application, PowerShell/Operational, Microsoft Defender/Operational and Sysmon/Operational (if Sysmon is installed)
 - A file watcher on Temp and Downloads folders
 - **Offline import** (Log Explorer → Import Offline Logs): `.evtx`, syslog text, CSV (with a column-mapping step) and JSON / JSONL files from other machines or earlier times. Detections can run over the imported events; the resulting alerts are marked *Historical* and keep the original event times.
 - **Remote agents** (Settings → Collection & Remote Agent): an HTTPS listener, off by default and bound to `127.0.0.1:8443`, that accepts events from [`tools/cerberus_agent.py`](tools/README_agent.md) on other Windows or Linux machines.

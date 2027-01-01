@@ -1,0 +1,40 @@
+title: Script Run from a User Folder
+id: 6e9a4c5d-1f7b-4d2e-f4a5-8b9c0d1e2f34
+status: stable
+description: wscript, cscript or mshta ran a script file from Downloads, Temp, AppData or the Public folder.
+author: Cerberus SIEM
+level: medium
+tags:
+  - attack.execution
+  - attack.t1059.005
+  - attack.t1059.007
+logsource:
+  product: windows
+  category: process_creation
+detection:
+  host:
+    Image|endswith:
+      - '\wscript.exe'
+      - '\cscript.exe'
+      - '\mshta.exe'
+  folder:
+    CommandLine|contains:
+      - '\Downloads\'
+      - '\AppData\Local\Temp\'
+      - '\Windows\Temp\'
+      - '\AppData\Roaming\'
+      - '\Users\Public\'
+      - '\Temporary Internet Files\'
+      - '\INetCache\'
+  condition: host and folder
+falsepositives:
+  - Login scripts or installers that unpack a helper script into Temp
+cerberus:
+  rule_id: SIGMA_SCRIPT_USER_FOLDER_01
+  summary: 'Script run from a user folder on {host}{by_user}: {command_line}'
+  guidance:
+    what: Mail and web attachments (.js, .vbs, .hta) land in Downloads or Temp and run through the Windows script hosts when opened.
+    steps:
+      - Find the script file named in the command line and where it came from (mail, browser download).
+      - Scan it, and check what it started or downloaded next.
+      - If malicious, isolate the host and remove the file.

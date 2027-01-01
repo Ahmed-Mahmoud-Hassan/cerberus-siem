@@ -1,0 +1,25 @@
+{
+  "rule_id": "SIGMA_ADMIN_SHARE_01",
+  "expect": {
+    "rule_id": "SIGMA_ADMIN_SHARE_01",
+    "count": 1,
+    "severity": "MEDIUM",
+    "techniques": [
+      "T1021.002"
+    ]
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 5140,
+      "data": {
+        "SubjectUserName": "j.doe",
+        "IpAddress": "10.0.0.80",
+        "IpPort": "49712",
+        "ShareName": "\\\\*\\ADMIN$",
+        "ShareLocalPath": "\\??\\C:\\Windows"
+      }
+    }
+  ]
+}

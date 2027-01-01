@@ -1,0 +1,36 @@
+title: AMSI or Script Logging Tampering
+id: 3d6f1b2c-8e4a-4c9d-e1f2-5a6b7c8d9e21
+status: stable
+description: A PowerShell script block touches the AMSI internals or turns off script block logging.
+author: Cerberus SIEM
+level: high
+tags:
+  - attack.defense_evasion
+  - attack.t1562.001
+logsource:
+  product: windows
+  category: ps_script
+detection:
+  amsi:
+    ScriptBlockText|contains:
+      - 'AmsiUtils'
+      - 'amsiInitFailed'
+      - 'amsiContext'
+      - 'AmsiScanBuffer'
+  logging_off:
+    ScriptBlockText|contains: 'EnableScriptBlockLogging'
+    ScriptBlockText|re|i|s: 'EnableScriptBlockLogging.{0,60}?(-Value\s+0\b|,\s*0\b|=\s*0\b)'
+  logging_cache:
+    ScriptBlockText|contains: 'cachedGroupPolicySettings'
+  condition: amsi or logging_off or logging_cache
+falsepositives:
+  - Security research or red-team exercises on this host
+cerberus:
+  rule_id: SIGMA_AMSI_TAMPER_01
+  summary: 'AMSI or script logging tampering on {host}{by_user}'
+  guidance:
+    what: AMSI lets antivirus inspect scripts before they run and script block logging records them; switching either off lets malicious PowerShell run unseen.
+    steps:
+      - Read the script block in the evidence and look for what ran right after it.
+      - Check the ScriptBlockLogging policy under HKLM\SOFTWARE\Policies\Microsoft\Windows\PowerShell.
+      - Treat the host as compromised unless this was an approved test.

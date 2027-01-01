@@ -45,6 +45,7 @@ class PendingAlert:
     note: str
     cooldown_s: float = 0.0
     alert_id: int | None = None
+    link_same_file: bool = False      # tie the new alert to open alerts on the same file (cerberus.link_same_file)
 
 
 @dataclass
@@ -804,7 +805,8 @@ class SigmaRule(DetectionRule):
             dedup_key=f"SIGMA|{dedup}", mitre=self.mitre, severity_score=LEVEL_BASE[level])
         out.alerts.append(PendingAlert(alert, [ev], (
             f"Alert {{display_id}} raised by Detection Engine: {r.rule_id} (Sigma: {r.title}) on "
-            f"{ev.host or 'unknown host'}."), cooldown_s=float(r.cooldown_seconds)))
+            f"{ev.host or 'unknown host'}."), cooldown_s=float(r.cooldown_seconds),
+            link_same_file=r.link_same_file))
 
 
 class CorrelationRule(DetectionRule):
@@ -1250,3 +1252,8 @@ class DetectionCoordinator:
             return
         p.alert_id = self.controller.create_alert(p.alert, ids, auto_note=p.note)
         self.alerts_created += 1
+        if p.link_same_file and p.alert.file_path:
+            try:
+                self.controller.link_same_file(p.alert_id)
+            except Exception:
+                log.exception("Could not link alert %s to alerts on the same file", p.alert_id)

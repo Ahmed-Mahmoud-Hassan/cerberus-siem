@@ -1,0 +1,39 @@
+title: LSASS Dump from the Command Line
+id: 1f4b9d0e-6a2c-4e7f-a9b0-3c4d5e6f7a29
+status: stable
+description: A command line dumps lsass.exe memory with ProcDump or the comsvcs.dll MiniDump export.
+author: Cerberus SIEM
+level: critical
+tags:
+  - attack.credential_access
+  - attack.t1003.001
+logsource:
+  product: windows
+  category: process_creation
+detection:
+  procdump:
+    Image|endswith:
+      - '\procdump.exe'
+      - '\procdump64.exe'
+    CommandLine|contains: 'lsass'
+  comsvcs:
+    CommandLine|contains: 'comsvcs'
+    CommandLine|contains|all:
+      - 'minidump'
+  comsvcs_ordinal:
+    Image|endswith: '\rundll32.exe'
+    CommandLine|contains|all:
+      - 'comsvcs'
+      - '#24'
+  condition: procdump or comsvcs or comsvcs_ordinal
+falsepositives:
+  - Support engineers collecting an LSASS dump for Microsoft on purpose
+cerberus:
+  rule_id: SIGMA_LSASS_DUMP_CMD_01
+  summary: 'LSASS dump command on {host}{by_user}: {command_line}'
+  guidance:
+    what: An LSASS memory dump contains the passwords and hashes of everyone logged on to the host.
+    steps:
+      - Find the dump file named in the command line and delete it after collecting evidence.
+      - Check whether it was copied off the host.
+      - Reset the passwords of every account that logged on to this host recently.

@@ -1,0 +1,19 @@
+{
+  "rule_id": "SIGMA_ACCOUNT_LOCKOUT_01",
+  "expect": {
+    "rule_id": "SIGMA_ACCOUNT_LOCKOUT_01",
+    "count": 0
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 4767,
+      "data": {
+        "TargetUserName": "m.chen",
+        "TargetDomainName": "LAB",
+        "SubjectUserName": "j.doe"
+      }
+    }
+  ]
+}

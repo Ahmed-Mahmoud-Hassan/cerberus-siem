@@ -29,7 +29,6 @@ from src.ui.widgets.icons import logo_icon
 from src.ui.widgets.sidebar import Sidebar
 from src.ui.widgets.top_bar import TopBar
 from src.ui.views.alerts_view import AlertsView
-from src.ui.views.coverage_view import CoverageView
 from src.ui.views.dashboard_view import DashboardView
 from src.ui.views.file_scanner_view import FileScannerView
 from src.ui.views.investigation_view import InvestigationView
@@ -51,8 +50,6 @@ PAGE_SPECS: list[tuple[str, str, str, str, int, str]] = [
      "Alert lifecycle triage queue with multi-facet filters, manual incidents and export."),
     ("investigation", "Investigation", "shield-search", "Alert / Incident Detail", 4,
      "Correlated evidence, the status workflow and the persistent investigation notes timeline."),
-    ("coverage", "Threat Coverage", "shield-check", "Threat Coverage", 4,
-     "Telemetry sources and the ATT&CK matrix of what the loaded rules can detect."),
     ("settings", "Settings", "gear", "System Settings & Detection Rules", 5,
      "Hot-reload thresholds, YARA / hash imports, retention cleanup and the admin audit log."),
 ]
@@ -175,10 +172,6 @@ class MainWindow(QMainWindow):
             dash.request_investigation.connect(self.open_investigation)
             dash.request_scan.connect(self.open_file_scanner)
             return dash
-        if key == "coverage":
-            cov = CoverageView(self.ctx)
-            cov.request_alerts.connect(self.open_alerts)
-            return cov
         if key == "settings":
             return SettingsView(self.ctx, self.retention)
         return PlaceholderPage(title, pass_no, desc, icon)

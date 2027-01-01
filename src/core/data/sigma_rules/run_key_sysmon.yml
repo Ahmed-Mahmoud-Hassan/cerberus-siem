@@ -1,0 +1,45 @@
+title: Run Key Value Set (Sysmon)
+id: 2a5c0e1f-7b3d-4f8a-b0c1-4d5e6f7a8b30
+status: stable
+description: A value was written under a Run or RunOnce key (Sysmon event 13). Raised to high when it starts a script host or a program in Temp, Public or Downloads.
+author: Cerberus SIEM
+level: medium
+tags:
+  - attack.persistence
+  - attack.t1547.001
+logsource:
+  product: windows
+  category: registry_set
+detection:
+  selection:
+    TargetObject|contains:
+      - '\CurrentVersion\Run\'
+      - '\CurrentVersion\RunOnce\'
+      - '\CurrentVersion\Policies\Explorer\Run\'
+  risky:
+    Details|contains:
+      - 'powershell'
+      - 'pwsh'
+      - 'wscript'
+      - 'cscript'
+      - 'mshta'
+      - 'rundll32'
+      - 'regsvr32'
+      - '\Temp\'
+      - '\Users\Public\'
+      - '\Downloads\'
+  condition: selection
+falsepositives:
+  - Software installing its own autostart entry (OneDrive, Teams, drivers' tray tools)
+cerberus:
+  rule_id: SIGMA_RUNKEY_SYSMON_01
+  summary: 'Run key {TargetObject} set on {host}{by_user}'
+  raise_level:
+    condition: risky
+    level: high
+  guidance:
+    what: A Run/RunOnce value makes a program start automatically when the user logs on.
+    steps:
+      - Read the value (Details) and the program that wrote it (Image) in the evidence.
+      - Check whether it belongs to installed software.
+      - If not, delete the value and scan the program it starts.

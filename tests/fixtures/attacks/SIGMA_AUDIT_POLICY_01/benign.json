@@ -1,0 +1,22 @@
+{
+  "rule_id": "SIGMA_AUDIT_POLICY_01",
+  "expect": {
+    "rule_id": "SIGMA_AUDIT_POLICY_01",
+    "count": 0
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 4719,
+      "data": {
+        "SubjectUserName": "LAB-PC-04$",
+        "SubjectLogonId": "0x3e7",
+        "CategoryId": "%%8274",
+        "SubcategoryId": "%%12801",
+        "SubcategoryGuid": "{0cce921d-69ae-11d9-bed3-505054503030}",
+        "AuditPolicyChanges": "%%8449"
+      }
+    }
+  ]
+}

@@ -1,0 +1,60 @@
+title: System Recovery Inhibited
+id: 8c1e6a7b-3d9f-4b4c-d6e7-0f1a2b3c4d26
+status: stable
+description: Shadow copies, backups or Windows recovery were deleted or disabled from the command line - a typical step right before ransomware encrypts files.
+author: Cerberus SIEM
+level: critical
+tags:
+  - attack.impact
+  - attack.t1490
+logsource:
+  product: windows
+  category: process_creation
+detection:
+  vssadmin:
+    Image|endswith: '\vssadmin.exe'
+    CommandLine|contains|all:
+      - 'delete'
+      - 'shadows'
+  vssadmin_resize:
+    Image|endswith: '\vssadmin.exe'
+    CommandLine|contains|all:
+      - 'resize'
+      - 'shadowstorage'
+  wmic:
+    Image|endswith: '\wmic.exe'
+    CommandLine|contains|all:
+      - 'shadowcopy'
+      - 'delete'
+  wbadmin:
+    Image|endswith: '\wbadmin.exe'
+    CommandLine|contains: 'delete'
+    CommandLine|contains|windash:
+      - 'catalog'
+      - 'systemstatebackup'
+      - 'backup'
+  bcdedit:
+    Image|endswith: '\bcdedit.exe'
+    CommandLine|contains:
+      - 'recoveryenabled'
+      - 'bootstatuspolicy'
+    CommandLine|contains|windash:
+      - ' no'
+      - 'ignoreallfailures'
+  ps_shadow:
+    CommandLine|contains: 'Win32_ShadowCopy'
+    CommandLine|contains|windash:
+      - 'Delete'
+      - 'Remove-'
+  condition: 1 of them
+falsepositives:
+  - Backup software pruning its own old shadow copies (usually runs as SYSTEM on a schedule)
+cerberus:
+  rule_id: SIGMA_RECOVERY_INHIBIT_01
+  summary: 'Recovery inhibited on {host}{by_user}: {command_line}'
+  guidance:
+    what: Deleting shadow copies and backups and disabling recovery removes every way to restore files, which ransomware does just before it encrypts them.
+    steps:
+      - Isolate the host from the network now, before encryption spreads.
+      - Find the parent process and the account that ran the command.
+      - Check other hosts for the same command and restore from offline backups if files are already encrypted.

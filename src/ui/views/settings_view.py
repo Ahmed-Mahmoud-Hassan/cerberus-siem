@@ -7,7 +7,6 @@ audit_appended, cleanup_done).
 """
 from __future__ import annotations
 
-import copy
 import getpass
 import logging
 import os
@@ -22,7 +21,6 @@ from PySide6.QtWidgets import (
 )
 
 from src.core import paths
-from src.core.config_loader import ConfigError
 from src.core.event_bus import bus
 from src.engines.retention import RetentionManager
 from src.ui.dialogs.confirm_dialog import ConfirmDialog, ModalDialog
@@ -32,7 +30,7 @@ from src.ui.theme import PALETTE
 from src.ui.widgets.common import (
     Banner, Card, CopyButton, Divider, PageHeader, StatusDot, button, clear_layout, label, set_prop, show_toast,
 )
-from src.ui.widgets.icons import load_icon, load_pixmap
+from src.ui.widgets.icons import load_icon
 from src.ui.workers import run_db
 
 log = logging.getLogger(__name__)
@@ -106,24 +104,6 @@ class StatTile(QPushButton):
         self.setMinimumWidth(max(self._title.sizeHint().width(), self.value.sizeHint().width()) + 34)
 
 
-class LeaveDialog(ModalDialog):
-    SAVE, DISCARD = 2, 3
-
-    def __init__(self, parent: QWidget | None) -> None:
-        super().__init__(parent, "Unsaved Threshold Changes", "alert-triangle", PALETTE["warning"], width=480)
-        msg = label("You changed detection thresholds without saving. Save and apply them now, or discard the "
-                    "changes?", wrap=True)
-        msg.setObjectName("ModalBody")
-        self.body.addWidget(msg)
-        cancel = self.add_footer_button(button("Cancel"))
-        cancel.clicked.connect(self.reject)
-        discard = self.add_footer_button(button("Discard"))
-        discard.clicked.connect(lambda: self.done(self.DISCARD))
-        save = self.add_footer_button(button("Save & Apply", "primary", "save"))
-        save.setDefault(True)
-        save.clicked.connect(lambda: self.done(self.SAVE))
-
-
 # ---------------------------------------------------------------------------------- view
 def _wrap_label(lbl: QLabel) -> QLabel:
     lbl.setWordWrap(True)
@@ -138,8 +118,6 @@ class SettingsView(QWidget):
         self.db = ctx.db
         self.config = ctx.config
         self.retention = retention
-        self._saved: dict[str, Any] = {}         # last applied snapshot (dirty-state reference)
-        self._paths: list[str] = []
         self._import_failed = False
         self._summary: dict[str, Any] = {}
 
@@ -324,71 +302,60 @@ class SettingsView(QWidget):
         self.telemetry_badge.set(f"{on} / {total} sources", "valid" if on == total else "dirty")
 
     def _build_thresholds(self) -> Card:
-        card = Card("Detection Thresholds", padding=20)
+        card = Card("Active Thresholds", padding=20)
         self.th_badge = StateBadge("Live Config", "live")
         card.add_header_widget(self.th_badge)
-        fields = QGridLayout()
-        fields.setHorizontalSpacing(16)
-        fields.setVerticalSpacing(8)
-        self.spin_logins = QSpinBox()
-        self.spin_logins.setRange(1, 100)
-        self.spin_window = QSpinBox()
-        self.spin_window.setRange(10, 3600)
-        for col, (title, spin) in enumerate((("Brute-Force Failed Logins", self.spin_logins),
-                                             ("Time Window (Seconds)", self.spin_window))):
-            spin.setMinimumHeight(38)
-            spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
-            spin.valueChanged.connect(self._update_dirty)
-            fields.addWidget(label(title, "field-label"), 0, col)
-            fields.addWidget(spin, 1, col)
-            fields.setColumnStretch(col, 1)
-        self.spin_logins.setToolTip("Failed logins from one host / source IP / user that trigger an alert")
-        self.spin_window.setToolTip("Sliding window the failures must fall within")
-        card.body.addLayout(fields)
-
-        row = QHBoxLayout()
-        row.addWidget(label("TEMP FOLDER WATCH PATHS", "section-label"))
-        row.addStretch(1)
-        add = QPushButton("Add Folder")
-        add.setProperty("variant", "link")
-        add.setIcon(load_icon("plus", PALETTE["primary_light"]))
-        add.setCursor(Qt.CursorShape.PointingHandCursor)
-        add.clicked.connect(self._add_folder)
-        row.addWidget(add)
-        card.body.addLayout(row)
-        self.paths_box = QFrame()
-        self.paths_box.setProperty("role", "list-box")
-        self.paths_layout = QVBoxLayout(self.paths_box)
-        self.paths_layout.setContentsMargins(0, 0, 0, 0)
-        self.paths_layout.setSpacing(0)
-        card.body.addWidget(self.paths_box)
-
+        self.th_grid = QGridLayout()
+        self.th_grid.setHorizontalSpacing(16)
+        self.th_grid.setVerticalSpacing(10)
+        self.th_grid.setColumnStretch(1, 1)
+        self.th_values: dict[str, QLabel] = {}
+        card.body.addLayout(self.th_grid)
+        card.body.addStretch(1)
         self.acl_note = label("", "warning-note", wrap=True)
         self.acl_note.hide()
         card.body.addWidget(self.acl_note)
         card.body.addWidget(Divider())
         foot = QHBoxLayout()
-        self.th_hint = label("Applies immediately without restart", "muted")
+        self.th_hint = _wrap_label(label("Changes apply live, no restart.", "muted"))
         foot.addWidget(self.th_hint, 1)
-        self.save_btn = button("Save & Apply Thresholds", "primary", "save")
-        self.save_btn.clicked.connect(self.save_thresholds)
-        foot.addWidget(self.save_btn)
+        self.tuning_btn = button("Rule Tuning…", "primary", "gauge")
+        self.tuning_btn.setToolTip("Edit every detection threshold, watch path and score weight")
+        self.tuning_btn.clicked.connect(self.open_rule_tuning)
+        foot.addWidget(self.tuning_btn, 0, Qt.AlignmentFlag.AlignBottom)
         card.body.addLayout(foot)
-        card.body.addStretch(1)
         return card
+
+    def _render_threshold_summary(self, th: dict[str, Any]) -> None:
+        from src.ui.dialogs.rule_tuning_dialog import summary_rows
+        for row, (name, value) in enumerate(summary_rows(th)):
+            lbl = self.th_values.get(name)
+            if lbl is None:
+                self.th_grid.addWidget(label(name, "field-label"), row, 0, Qt.AlignmentFlag.AlignTop)
+                lbl = _wrap_label(label("", "value-mono"))
+                self.th_grid.addWidget(lbl, row, 1)
+                self.th_values[name] = lbl
+            lbl.setText(value)
+
+    def open_rule_tuning(self) -> None:
+        from src.ui.dialogs.rule_tuning_dialog import RuleTuningDialog
+        dlg = RuleTuningDialog(self, self.config, on_saved=self._load_thresholds, actor=_actor())
+        self._tuning_dialog = dlg
+        dlg.exec()
+        self._tuning_dialog = None
 
     def _build_rules(self) -> Card:
         card = Card("YARA Rules & Hash Lists", padding=20)
         self.rules_badge = StateBadge("Validated", "valid")
         card.add_header_widget(self.rules_badge)
-        tiles = QHBoxLayout()
-        tiles.setSpacing(12)
+        tiles = QGridLayout()                       # the two tiles share the card width evenly
+        tiles.setHorizontalSpacing(12)
         self.tile_rules = StatTile("LOADED YARA RULES")
         self.tile_hashes = StatTile("MALICIOUS HASHES")
-        for t in (self.tile_rules, self.tile_hashes):
+        for col, t in enumerate((self.tile_rules, self.tile_hashes)):
             t.clicked.connect(self._open_inspector)
-            tiles.addWidget(t)
-        tiles.addStretch(1)
+            tiles.addWidget(t, 0, col)
+            tiles.setColumnStretch(col, 1)
         card.body.addLayout(tiles)
         btns = QHBoxLayout()
         btns.setSpacing(12)
@@ -400,10 +367,70 @@ class SettingsView(QWidget):
         btns.addWidget(self.import_hash_btn)
         btns.addStretch(1)
         card.body.addLayout(btns)
-        card.body.addStretch(1)
+        card.body.addWidget(self._build_rule_files(), 1)
         self.banner = Banner()
         card.body.addWidget(self.banner)
         return card
+
+    def _build_rule_files(self) -> QFrame:
+        """Compact preview of the loaded .yar files (name, rule count, status) in the card's spare height."""
+        box = QFrame()
+        box.setProperty("role", "list-box")
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(6)
+        head = QHBoxLayout()
+        head.addWidget(label("LOADED RULE FILES", "section-label"))
+        head.addStretch(1)
+        self.rule_files_count = label("", "mono-muted")
+        head.addWidget(self.rule_files_count)
+        lay.addLayout(head)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setMinimumHeight(96)
+        inner = QWidget()
+        inner.setObjectName("ScrollContent")
+        self.rule_files_list = QVBoxLayout(inner)
+        self.rule_files_list.setContentsMargins(0, 0, 4, 0)
+        self.rule_files_list.setSpacing(2)
+        self.rule_files_list.addStretch(1)
+        scroll.setWidget(inner)
+        lay.addWidget(scroll, 1)
+        return box
+
+    def _render_rule_files(self, files: list[dict[str, Any]]) -> None:
+        clear_layout(self.rule_files_list)
+        rows = sorted(files, key=lambda f: (f.get("status") != "Valid", str(f.get("file_name", "")).lower()))
+        for f in rows:
+            ok = f.get("status") == "Valid"
+            row = QFrame()
+            row.setObjectName("RuleFileRow")
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(6, 4, 6, 4)
+            rl.setSpacing(8)
+            rl.addWidget(StatusDot("active" if ok else "stopped"))
+            name = label(str(f.get("file_name", "?")), "mono")
+            name.setMinimumWidth(0)
+            name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            rl.addWidget(name, 1)
+            n = int(f.get("rule_count") or 0)
+            rl.addWidget(label(f"{n:,} rule{'s' if n != 1 else ''}" if ok else "Invalid",
+                               "mono-muted" if ok else "rule-error"))
+            when = f.get("last_compiled_at")
+            tip = [str(f.get("path", ""))]
+            if when:
+                tip.append("Compiled " + time.strftime("%Y-%m-%d %H:%M", time.localtime(float(when))))
+            if f.get("error"):
+                tip.append(str(f["error"]))
+            row.setToolTip("\n".join(tip))
+            self.rule_files_list.addWidget(row)
+        if not rows:
+            self.rule_files_list.addWidget(label("No .yar files loaded yet.", "muted"))
+        self.rule_files_list.addStretch(1)
+        valid = sum(1 for f in rows if f.get("status") == "Valid")
+        self.rule_files_count.setText(f"{valid} / {len(rows)} valid" if rows else "")
 
     def _build_detection(self) -> Card:
         card = Card("Detection Rules", padding=20)
@@ -420,15 +447,21 @@ class SettingsView(QWidget):
             tile.set_value("…")
             tile.clicked.connect(lambda _c=False, k=key: self._open_rule_inspector(k))
             self.det_tiles[key] = tile
-            tiles.addWidget(tile)
-        tiles.addStretch(1)
+            tiles.addWidget(tile, 1)                 # the four tiles share the full width
         card.body.addLayout(tiles)
+        bar = QHBoxLayout()                          # status text on the left, actions on the right
+        bar.setSpacing(16)
+        info = QVBoxLayout()
+        info.setSpacing(4)
         self.coverage_label = _wrap_label(label("Detections: checking telemetry…", "muted"))
-        card.body.addWidget(self.coverage_label)
+        info.addWidget(self.coverage_label)
         self.autoscan_label = _wrap_label(label("", "muted"))
-        card.body.addWidget(self.autoscan_label)
+        info.addWidget(self.autoscan_label)
+        self.custom_dir_label = label("Imported rules go to config/sigma_rules/custom/", "mono-muted")
+        info.addWidget(self.custom_dir_label)
+        bar.addLayout(info, 1)
         btns = QHBoxLayout()
-        btns.setSpacing(12)
+        btns.setSpacing(10)
         self.import_sigma_btn = button("Import Sigma Rule Files", None, "plus")
         self.import_sigma_btn.clicked.connect(self._import_sigma_files)
         self.import_sigma_dir_btn = button("Import Rule Folder", None, "folder")
@@ -437,9 +470,9 @@ class SettingsView(QWidget):
         self.inspect_btn.clicked.connect(lambda: self._open_rule_inspector(""))
         for w in (self.import_sigma_btn, self.import_sigma_dir_btn, self.inspect_btn):
             btns.addWidget(w)
-        btns.addStretch(1)
-        btns.addWidget(label("Imported rules go to config/sigma_rules/custom/", "mono-muted"))
-        card.body.addLayout(btns)
+        bar.addLayout(btns, 0)
+        bar.setAlignment(btns, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        card.body.addLayout(bar)
         self.det_banner = Banner()
         card.body.addWidget(self.det_banner)
         return card
@@ -499,8 +532,7 @@ class SettingsView(QWidget):
 
     # ------------------------------------------------------------------ activation
     def on_activated(self) -> None:
-        if not self.is_dirty():
-            self._load_thresholds(self.config.thresholds)
+        self._load_thresholds(self.config.thresholds)
         run_db(self.config.summary, on_result=self._on_rules_summary, owner=self)
         self._sync_detection()
         run_db(self.db.list_audit, 200, on_result=self._fill_audit, owner=self)
@@ -1044,132 +1076,14 @@ class SettingsView(QWidget):
         self._on_db_stats(*snap)
 
     # ------------------------------------------------------------------ thresholds (6A / 6B)
-    def _current_values(self) -> dict[str, Any]:
-        return {"failed_logins": self.spin_logins.value(), "window_seconds": self.spin_window.value(),
-                "watch_paths": list(self._paths)}
-
     def _load_thresholds(self, th: dict[str, Any]) -> None:
-        bf, td = th.get("brute_force", {}), th.get("temp_drops", {})
-        self._saved = {"failed_logins": int(bf.get("failed_logins", 5)), "window_seconds": int(bf.get("window_seconds", 60)),
-                       "watch_paths": list(td.get("watch_paths", []))}
-        for spin, key in ((self.spin_logins, "failed_logins"), (self.spin_window, "window_seconds")):
-            spin.blockSignals(True)
-            spin.setValue(self._saved[key])
-            spin.blockSignals(False)
-        self._paths = list(self._saved["watch_paths"])
-        self._render_paths()
-        self._update_dirty()
+        self._render_threshold_summary(th)
         trig = int(th.get("retention", {}).get("disk_cleanup_percent", 80))
         self.trigger_value.setText(f"{trig}% Disk Capacity")
 
-    def is_dirty(self) -> bool:
-        return bool(self._saved) and self._current_values() != self._saved
-
-    def _update_dirty(self, *_: Any) -> None:
-        dirty = self.is_dirty()
-        for spin, key in ((self.spin_logins, "failed_logins"), (self.spin_window, "window_seconds")):
-            set_prop(spin, "state", "dirty" if self._saved and spin.value() != self._saved.get(key) else "")
-        set_prop(self.paths_box, "state", "dirty" if self._saved and self._paths != self._saved.get("watch_paths")
-                 else "")
-        self.th_badge.set("Unsaved Changes" if dirty else "Live Config", "dirty" if dirty else "live")
-        self.th_hint.setText("Pending changes — click Save to apply without restart" if dirty
-                             else "Applies immediately without restart")
-        set_prop(self.th_hint, "role", "warning-text" if dirty else "muted")
-        set_prop(self.save_btn, "state", "attention" if dirty else "")
-
-    def _render_paths(self) -> None:
-        clear_layout(self.paths_layout)
-        if not self._paths:
-            empty = label("No watch folders — temp-drop detection is idle", "muted")
-            empty.setContentsMargins(14, 12, 14, 12)
-            self.paths_layout.addWidget(empty)
-        for i, p in enumerate(self._paths):
-            row = QWidget()
-            row.setObjectName("PathRow")
-            row.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-            if i:
-                row.setProperty("divided", True)
-            lay = QHBoxLayout(row)
-            lay.setContentsMargins(14, 0, 8, 0)
-            lay.setSpacing(10)
-            ic = QLabel()
-            ic.setPixmap(load_pixmap("folder", PALETTE["primary_light"], 16))
-            lay.addWidget(ic)
-            text = label(p, "value-mono")
-            text.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-            text.setToolTip(os.path.expandvars(p))
-            lay.addWidget(text, 1)
-            rm = QPushButton()
-            rm.setProperty("variant", "icon")
-            rm.setIcon(load_icon("x", PALETTE["text_soft"]))
-            rm.setToolTip("Stop watching this folder")
-            rm.setCursor(Qt.CursorShape.PointingHandCursor)
-            rm.clicked.connect(lambda _c=False, path=p: self._remove_path(path))
-            lay.addWidget(rm)
-            row.setFixedHeight(42)
-            self.paths_layout.addWidget(row)
-
-    def _add_folder(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Add Temp / Download Folder to Watch",
-                                                  os.environ.get("TEMP", os.path.expanduser("~")))
-        if not folder:
-            return
-        folder = os.path.normpath(folder)
-        if any(os.path.normcase(os.path.expandvars(p)) == os.path.normcase(folder) for p in self._paths):
-            show_toast(self, f"{folder} is already watched.", "info")
-            return
-        self._paths.append(folder)
-        self._render_paths()
-        self._update_dirty()
-
-    def _remove_path(self, path: str) -> None:
-        self._paths = [p for p in self._paths if p != path]
-        self._render_paths()
-        self._update_dirty()
-
-    @Slot()
-    def save_thresholds(self, on_done: Any = None) -> None:
-        values = self._current_values()
-        new = copy.deepcopy(self.config.thresholds)
-        new["brute_force"]["failed_logins"] = values["failed_logins"]
-        new["brute_force"]["window_seconds"] = values["window_seconds"]
-        new["temp_drops"]["watch_paths"] = values["watch_paths"]
-        bumped = ""
-        if new["brute_force"]["critical_count"] < values["failed_logins"]:   # keep critical ≥ alert threshold
-            new["brute_force"]["critical_count"] = values["failed_logins"]
-            bumped = f" (critical escalation raised to {values['failed_logins']})"
-        self.save_btn.setEnabled(False)
-
-        def done(applied: dict[str, Any]) -> None:
-            self.save_btn.setEnabled(True)
-            self._load_thresholds(applied)
-            show_toast(self, f"Thresholds applied live — no restart needed{bumped}.", "success")
-            if callable(on_done):
-                on_done()
-
-        def failed(msg: str) -> None:
-            self.save_btn.setEnabled(True)
-            show_toast(self, "Thresholds not saved: " + msg.splitlines()[0], "error", 6000)
-
-        run_db(self.config.save_thresholds, new, _actor(), on_result=done, on_error=failed, owner=self)
-
     @Slot(object)
     def _on_thresholds_changed(self, th: dict[str, Any]) -> None:
-        if not self.is_dirty():
-            self._load_thresholds(th)
-
-    def confirm_leave(self) -> bool:
-        """MainWindow asks before navigating away (plan §8.2: Save / Discard / Cancel)."""
-        if not self.is_dirty():
-            return True
-        code = LeaveDialog(self).exec()
-        if code == LeaveDialog.SAVE:
-            self.save_thresholds()
-            return True
-        if code == LeaveDialog.DISCARD:
-            self._load_thresholds(self.config.thresholds)
-            return True
-        return False
+        self._load_thresholds(th)
 
     # ------------------------------------------------------------------ YARA & hashes (6C / 6D)
     @Slot(object)
@@ -1183,6 +1097,8 @@ class SettingsView(QWidget):
         failed = self._import_failed or bool(invalid)
         self.rules_badge.set("Validation Failed" if failed else "Validated", "invalid" if failed else "valid")
         self.rules_badge.setToolTip("Invalid rule files skipped: " + ", ".join(invalid) if invalid else "")
+        if "files" in summary:
+            self._render_rule_files(summary["files"])
 
     def _import_yar(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Import YARA Rule File", os.path.expanduser("~"),

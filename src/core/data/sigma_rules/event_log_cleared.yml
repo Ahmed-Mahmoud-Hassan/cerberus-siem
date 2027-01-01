@@ -1,0 +1,28 @@
+title: Windows Event Log Cleared
+id: 4a7c2e3f-9b5d-4f0a-b2c3-6d7e8f9a0b12
+status: stable
+description: An event log such as System or Application was cleared (System event 104 from the Eventlog service).
+author: Cerberus SIEM
+level: high
+tags:
+  - attack.defense_evasion
+  - attack.t1070.001
+logsource:
+  product: windows
+  service: system
+detection:
+  selection:
+    EventID: 104
+    Provider_Name: 'Microsoft-Windows-Eventlog'
+  condition: selection
+falsepositives:
+  - An administrator clearing a full log by hand
+cerberus:
+  rule_id: SIGMA_EVENTLOG_CLEARED_01
+  summary: '{Channel} log cleared on {host}{by_user}'
+  guidance:
+    what: A cleared event log loses its history, a common step to hide services, crashes or script activity after an attack.
+    steps:
+      - Check which log was cleared (Channel in the evidence) and who cleared it.
+      - Look for other alerts on the host just before the clear.
+      - If unexpected, review the account and the host for other signs of compromise.

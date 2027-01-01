@@ -1,0 +1,47 @@
+title: Member Added to a Privileged Group
+id: 9f2b7d8e-4a0c-4e5f-a7b8-1c2d3e4f5a17
+status: stable
+description: An account was added to Administrators, Remote Desktop Users, Backup Operators or a domain admin group (Security events 4728 / 4732 / 4756).
+author: Cerberus SIEM
+level: high
+tags:
+  - attack.persistence
+  - attack.t1098
+  - attack.privilege_escalation
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID:
+      - 4728
+      - 4732
+      - 4756
+  group_by_sid:
+    TargetSid|endswith:
+      - 'S-1-5-32-544'
+      - 'S-1-5-32-555'
+      - 'S-1-5-32-551'
+      - '-512'
+      - '-518'
+      - '-519'
+  group_by_name:
+    TargetUserName:
+      - 'Administrators'
+      - 'Remote Desktop Users'
+      - 'Backup Operators'
+      - 'Domain Admins'
+      - 'Schema Admins'
+      - 'Enterprise Admins'
+  condition: selection and (group_by_sid or group_by_name)
+falsepositives:
+  - Planned changes to administrator membership
+cerberus:
+  rule_id: SIGMA_PRIV_GROUP_ADD_01
+  summary: '{user} added to {TargetUserName} on {host} by {SubjectUserName}'
+  guidance:
+    what: Membership of an admin or remote desktop group gives an account full control of, or remote access to, the host.
+    steps:
+      - Check whether the change was requested and who made it.
+      - Review what the added account did after the change.
+      - If unexpected, remove it ('net localgroup <group> <user> /delete') and investigate both accounts.

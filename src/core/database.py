@@ -824,24 +824,6 @@ class Database:
         return [(r[0], r[1], int(r[2])) for r in self._conn().execute(
             "SELECT tactic, technique_id, count(DISTINCT alert_id) FROM alert_mitre GROUP BY tactic, technique_id")]
 
-    def coverage_counts(self) -> dict[tuple[str, str], int]:
-        """Alerts per (tactic, technique) for the coverage grid, counted like the Alerts filter: a
-        parent technique's count includes its sub-techniques (each alert once)."""
-        conn = self._conn()
-        out = {(r[0], r[1]): int(r[2]) for r in conn.execute(
-            "SELECT tactic, technique_id, count(DISTINCT alert_id) FROM alert_mitre "
-            "WHERE instr(technique_id, '.') > 0 GROUP BY tactic, technique_id")}
-        for tactic, parent, n in conn.execute(
-                "SELECT tactic, CASE WHEN instr(technique_id, '.') > 0 "
-                "THEN substr(technique_id, 1, instr(technique_id, '.') - 1) ELSE technique_id END AS p, "
-                "count(DISTINCT alert_id) FROM alert_mitre GROUP BY tactic, p"):
-            out[(tactic, parent)] = int(n)
-        return out
-
-    def tagged_alert_count(self) -> int:
-        """Alerts carrying at least one ATT&CK tag."""
-        return int(self._conn().execute("SELECT count(DISTINCT alert_id) FROM alert_mitre").fetchone()[0])
-
     def alert_status_counts(self, f: AlertFilter) -> dict[str, int]:
         """Lifecycle tab badges: counts per status under the *non-status* filters."""
         clauses, params = self._alert_where(f, with_status=False)
@@ -1250,6 +1232,20 @@ class Database:
             f"SELECT * FROM alerts WHERE dedup_key IN ({marks}) AND status != 'Resolved' "
             f"ORDER BY id DESC LIMIT 1", key_list).fetchone()
         return _row_to_alert(row) if row else None
+
+    def find_active_alerts_by_file(self, file_path: str, host: str | None, exclude_id: int | None = None,
+                                   limit: int = 20) -> list[SecurityAlert]:
+        """Non-Resolved alerts on the same file (path compared case-insensitively, as on Windows)
+        and, when ``host`` is given, the same host. Newest first."""
+        if not file_path:
+            return []
+        sql = "SELECT * FROM alerts WHERE file_path = ? COLLATE NOCASE AND status != 'Resolved' AND id != ?"
+        params: list[Any] = [file_path, exclude_id if exclude_id is not None else -1]
+        if host:
+            sql += " AND host = ? COLLATE NOCASE"
+            params.append(host)
+        rows = self._conn().execute(sql + " ORDER BY id DESC LIMIT ?", [*params, limit]).fetchall()
+        return [_row_to_alert(r) for r in rows]
 
     # ------------------------------------------------------------------ scan results (Pass 3, FR-09..12)
     def insert_scan_result(self, r: ScanResult) -> int:

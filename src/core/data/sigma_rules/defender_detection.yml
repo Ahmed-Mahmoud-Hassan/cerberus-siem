@@ -1,0 +1,34 @@
+title: Microsoft Defender Malware Detection
+id: 9b2d7f8a-4c0e-4a5b-c7d8-1e2f3a4b5c37
+status: stable
+description: Microsoft Defender detected malware (1116) or acted on it (1117). Linked to any open Cerberus alert on the same file.
+author: Cerberus SIEM
+level: high
+tags:
+  - attack.execution
+  - attack.t1204.002
+logsource:
+  product: windows
+  service: windefend
+detection:
+  selection:
+    EventID:
+      - 1116
+      - 1117
+  condition: selection
+falsepositives:
+  - Test files such as EICAR
+cerberus:
+  rule_id: SIGMA_DEFENDER_DETECTION_01
+  category: Malware (Defender)
+  summary: 'Microsoft Defender: {ThreatName} in {file_path} on {host}'
+  link_same_file: true
+  dedup:
+    key: '{rule_id}|{host}|{file_path}|{ThreatName}'
+    cooldown_seconds: 86400
+  guidance:
+    what: Defender found malware on the host. The action it took (quarantine, remove, blocked) is in the evidence; a failed action means the file may still be there.
+    steps:
+      - Check the action result (1117 Action Name) and confirm the file is gone or quarantined.
+      - Find how the file arrived (download, mail, USB) and whether it ran before detection.
+      - Review any linked Cerberus alert on the same file, then run a full scan.

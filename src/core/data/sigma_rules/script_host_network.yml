@@ -1,0 +1,48 @@
+title: Script Host Connects to the Internet
+id: 7f0b5d6e-2a8c-4e3f-a5b6-9c0d1e2f3a35
+status: stable
+description: PowerShell, mshta, rundll32, regsvr32 or a script host connected to a public IP address (Sysmon event 3).
+author: Cerberus SIEM
+level: medium
+tags:
+  - attack.command_and_control
+  - attack.t1071.001
+logsource:
+  product: windows
+  category: network_connection
+detection:
+  program:
+    Image|endswith:
+      - '\powershell.exe'
+      - '\pwsh.exe'
+      - '\mshta.exe'
+      - '\rundll32.exe'
+      - '\regsvr32.exe'
+      - '\wscript.exe'
+      - '\cscript.exe'
+  private:
+    DestinationIp|cidr:
+      - '10.0.0.0/8'
+      - '172.16.0.0/12'
+      - '192.168.0.0/16'
+      - '127.0.0.0/8'
+      - '169.254.0.0/16'
+      - '100.64.0.0/10'
+      - '::1/128'
+      - 'fe80::/10'
+      - 'fc00::/7'
+  condition: program and not private
+falsepositives:
+  - PowerShell updating modules from the PowerShell Gallery or scripts calling web APIs
+cerberus:
+  rule_id: SIGMA_SCRIPT_HOST_NET_01
+  summary: '{process} connected to {DestinationIp}:{DestinationPort} on {host}{by_user}'
+  dedup:
+    key: '{rule_id}|{host}|{process}|{DestinationIp}'
+    cooldown_seconds: 3600
+  guidance:
+    what: These programs rarely need the internet directly; a connection out often means a script is downloading a payload or talking to its controller.
+    steps:
+      - Look up the destination address and check what the process was running (its command line in the process events).
+      - Block the address if it is not a known service.
+      - If a payload was fetched, scan it and isolate the host.

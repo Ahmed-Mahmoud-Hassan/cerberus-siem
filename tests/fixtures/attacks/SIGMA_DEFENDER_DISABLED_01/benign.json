@@ -1,0 +1,35 @@
+{
+  "rule_id": "SIGMA_DEFENDER_DISABLED_01",
+  "expect": {
+    "rule_id": "SIGMA_DEFENDER_DISABLED_01",
+    "count": 0
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 5007,
+      "channel": "Microsoft-Windows-Windows Defender/Operational",
+      "level": 3,
+      "data": {
+        "Product Name": "Microsoft Defender Antivirus",
+        "Product Version": "4.18.26110.10",
+        "Old Value": "HKLM\\SOFTWARE\\Microsoft\\Windows Defender\\CoreService\\WdConfigHash = 0x4F995030",
+        "New Value": "HKLM\\SOFTWARE\\Microsoft\\Windows Defender\\CoreService\\WdConfigHash = 0x1B0F65D5"
+      }
+    },
+    {
+      "kind": "windows",
+      "t": 5,
+      "event_id": 5007,
+      "channel": "Microsoft-Windows-Windows Defender/Operational",
+      "level": 3,
+      "data": {
+        "Product Name": "Microsoft Defender Antivirus",
+        "Product Version": "4.18.26110.10",
+        "Old Value": "",
+        "New Value": "HKLM\\SOFTWARE\\Microsoft\\Windows Defender\\NIS\\Consumers\\IPS\\DisableBmNetworkSensor = 0x0"
+      }
+    }
+  ]
+}

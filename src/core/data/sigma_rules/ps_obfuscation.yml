@@ -1,0 +1,36 @@
+title: Obfuscated PowerShell Script
+id: 2c5e0a1b-7d3f-4b8c-d0e1-4f5a6b7c8d20
+status: stable
+description: A PowerShell script block uses common obfuscation - a run of [char] code casts, XOR decoding, format-string reordering or several backticks inside one command name.
+author: Cerberus SIEM
+level: medium
+tags:
+  - attack.defense_evasion
+  - attack.t1027
+logsource:
+  product: windows
+  category: ps_script
+detection:
+  char_codes:
+    ScriptBlockText|contains: '[char]'
+    ScriptBlockText|re: '\[[Cc][Hh][Aa][Rr]\]\s*\(?\s*(?:0[xX][0-9a-fA-F]+|\d+)\s*\)?\s*[,+]\s*(?:\[[Cc][Hh][Aa][Rr]\]\s*\(?\s*(?:0[xX][0-9a-fA-F]+|\d+)\s*\)?\s*[,+]\s*){4}\[[Cc][Hh][Aa][Rr]\]'
+  xor:
+    ScriptBlockText|contains: '-bxor'
+  format_reorder:
+    ScriptBlockText|contains: '}{'
+    ScriptBlockText|re: '\(\s*[''"](?:\{\d+\}){3,}[''"]\s*-f'
+  tick_cmdlet:
+    ScriptBlockText|contains: '`'
+    ScriptBlockText|re: '`(?<=[A-Za-z]`)(?:[A-Za-z]*+-[A-Za-z]++`|[A-Za-z]++`[A-Za-z]++-[A-Za-z])|-(?<=[A-Za-z]-)[A-Za-z]++`[A-Za-z]++`[A-Za-z]'
+  condition: char_codes or xor or format_reorder or tick_cmdlet
+falsepositives:
+  - Scripts that build strings from character codes or use XOR in a checksum
+cerberus:
+  rule_id: SIGMA_PS_OBFUSCATION_01
+  summary: 'Obfuscated PowerShell on {host}{by_user}'
+  guidance:
+    what: Obfuscation hides what a script does from people and from simple detection; legitimate admin scripts rarely need it.
+    steps:
+      - Read the script block in the evidence; related blocks with the same ScriptBlockId show the decoded steps.
+      - Find what started PowerShell (parent process, scheduled task or document).
+      - If the script is not known, isolate the host and scan it.

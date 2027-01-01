@@ -239,6 +239,7 @@ _FIRST_RUN_LOOKBACK_MS = 15 * 60 * 1000  # first run: "now minus 15 min", no ful
 _CHANNEL_SHORT = {
     "Microsoft-Windows-PowerShell/Operational": "PowerShell",
     "Microsoft-Windows-Sysmon/Operational": "Sysmon",
+    "Microsoft-Windows-Windows Defender/Operational": "Defender",
 }
 
 
@@ -486,9 +487,15 @@ class TempFolderWatcher(BaseCollector):
             self._persist_roots: set[str] = set()
 
     def reconfigure(self, thresholds: dict[str, Any]) -> None:
-        """Hot-reload on thresholds_changed: restart the observer with the new paths."""
+        """Hot-reload on thresholds_changed: restart the observer with the new paths.
+
+        A watcher that stopped as unavailable (no folder existed, or watching was off) has no
+        thread left to reconnect, so it is started again with the new settings."""
         self.configure(thresholds)
-        self.reconnect()
+        if self.alive:
+            self.reconnect()
+        elif self._thread is not None and self.state == UNAVAILABLE and not self.stopping:
+            self.start()
 
     def _open(self) -> str:
         from watchdog.events import FileSystemEventHandler
@@ -507,9 +514,12 @@ class TempFolderWatcher(BaseCollector):
 
         with self._cfg_lock:
             patterns = list(self._patterns)
-            persist = expand_watch_paths(list(self._persist_patterns))
+            persist_patterns = list(self._persist_patterns)
+            persist = expand_watch_paths(persist_patterns)
             self._persist_roots = {os.path.normcase(os.path.abspath(p)) for p in persist}
-        paths = expand_watch_paths(patterns + list(self._persist_patterns))
+        if not patterns and not persist_patterns:
+            raise CollectorUnavailable("Temp-drop and Startup folder watching are turned off")
+        paths = expand_watch_paths(patterns + persist_patterns)
         if not paths:
             raise CollectorUnavailable("No configured temp/download or Startup folders exist on this machine")
         observer = Observer()
@@ -585,6 +595,6 @@ def build_default_collectors(thresholds: dict[str, Any], sink: Sink, on_status: 
         for path in ccfg.get("linux_files", []):
             if os.path.exists(path):
                 out.append(SyslogFileCollector(path, sink, on_status, db, **kw))
-    if thresholds.get("temp_drops", {}).get("enabled", True) or thresholds.get("persistence", {}).get("enabled", True):
-        out.append(TempFolderWatcher(thresholds, sink, on_status, db, **kw))
+    # Always built, so turning temp-drop or Startup watching on later works without a restart.
+    out.append(TempFolderWatcher(thresholds, sink, on_status, db, **kw))
     return out

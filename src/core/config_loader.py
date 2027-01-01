@@ -88,7 +88,8 @@ DEFAULT_THRESHOLDS: dict[str, Any] = {
     "collectors": {
         "windows_channels": ["Security", "System", "Application",
                              "Microsoft-Windows-PowerShell/Operational",
-                             "Microsoft-Windows-Sysmon/Operational"],
+                             "Microsoft-Windows-Sysmon/Operational",
+                             "Microsoft-Windows-Windows Defender/Operational"],
         "linux_files": ["/var/log/auth.log", "/var/log/secure", "/var/log/syslog", "/var/log/messages",
                         "/var/log/ufw.log"],
         "poll_interval_ms": 250, "reconnect_max_seconds": 5,
@@ -130,12 +131,56 @@ _NUMERIC_LIMITS: dict[tuple[str, str], tuple[type, float, float]] = {
     ("collectors", "reconnect_max_seconds"): (int, 1, 60),
 }
 
-# Friendly audit labels for threshold diffs.
-_AUDIT_LABELS: dict[tuple[str, str], tuple[str, str]] = {
-    ("brute_force", "failed_logins"): ("Brute-Force", ""),
-    ("brute_force", "window_seconds"): ("Time Window", "s"),
-    ("brute_force", "critical_count"): ("Brute-Force Critical", ""),
+# Friendly names (label, unit) for audit entries and the Rule Tuning dialog.
+FIELD_LABELS: dict[tuple[str, str], tuple[str, str]] = {
+    ("brute_force", "failed_logins"): ("Brute-Force failed logins", ""),
+    ("brute_force", "window_seconds"): ("Brute-Force window", "s"),
+    ("brute_force", "critical_count"): ("Brute-Force critical at", ""),
+    ("brute_force", "cooldown_seconds"): ("Brute-Force cooldown", "s"),
+    ("brute_force", "windows_event_ids"): ("Brute-Force Windows event IDs", ""),
+    ("brute_force", "linux_patterns"): ("Brute-Force Linux patterns", ""),
+    ("password_spraying", "enabled"): ("Password Spraying", ""),
+    ("password_spraying", "distinct_users"): ("Password Spraying distinct users", ""),
+    ("password_spraying", "window_seconds"): ("Password Spraying window", "s"),
+    ("password_spraying", "cooldown_seconds"): ("Password Spraying cooldown", "s"),
+    ("valid_accounts", "enabled"): ("Valid Accounts", ""),
+    ("valid_accounts", "sequence_window_seconds"): ("Valid Accounts sequence window", "s"),
+    ("valid_accounts", "baseline_learning_hours"): ("Valid Accounts baseline learning", " h"),
+    ("encoded_command", "enabled"): ("Encoded PowerShell", ""),
+    ("encoded_command", "min_b64_length"): ("Encoded PowerShell minimum Base64 length", ""),
+    ("encoded_command", "critical_keywords"): ("Encoded PowerShell critical keywords", ""),
+    ("sigma", "enabled"): ("Sigma rules", ""),
+    ("temp_drops", "enabled"): ("Temp-drop detection", ""),
+    ("temp_drops", "auto_scan"): ("Scan dropped files", ""),
+    ("temp_drops", "watch_paths"): ("Temp watch paths", ""),
+    ("temp_drops", "risky_extensions"): ("Risky extensions", ""),
+    ("temp_drops", "exclude_names"): ("Excluded file names", ""),
+    ("persistence", "enabled"): ("Startup folder watch", ""),
+    ("persistence", "watch_paths"): ("Startup watch paths", ""),
+    ("auto_scan", "enabled"): ("Auto-scan", ""),
+    ("auto_scan", "on_rule_alerts"): ("Auto-scan on rule alerts", ""),
+    ("auto_scan", "on_user_writable_exec"): ("Auto-scan programs from user folders", ""),
+    ("auto_scan", "removable_drives"): ("Auto-scan removable drives", ""),
+    ("auto_scan", "user_writable_paths"): ("Auto-scan user-writable paths", ""),
+    ("auto_scan", "dedup_seconds"): ("Auto-scan dedup window", "s"),
+    ("auto_scan", "max_scans_per_minute"): ("Auto-scan limit per minute", ""),
+    ("scoring", "privileged_target"): ("Score bonus: privileged target", ""),
+    ("scoring", "public_source_ip"): ("Score bonus: public source IP", ""),
+    ("scoring", "attack_chain"): ("Score bonus: attack chain", ""),
+    ("scoring", "critical_keyword"): ("Score bonus: critical keyword", ""),
+    ("scoring", "chain_window_seconds"): ("Attack chain window", "s"),
+    ("scoring", "privileged_users"): ("Privileged users", ""),
 }
+
+
+def numeric_limits(section: str, key: str) -> tuple[type, float, float] | None:
+    """(type, min, max) the validator enforces for a numeric field, or None if it is not numeric."""
+    return _NUMERIC_LIMITS.get((section, key))
+
+
+def dump_thresholds(cfg: dict[str, Any]) -> str:
+    """The exact YAML text :meth:`ConfigRulesLoader.save_thresholds` writes."""
+    return yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True)
 
 
 class ConfigError(ValueError):
@@ -195,7 +240,7 @@ def validate_thresholds(cfg: dict[str, Any]) -> dict[str, Any]:
 
     bf = cfg["brute_force"]
     if bf["critical_count"] < bf["failed_logins"]:
-        raise ConfigError("brute_force.critical_count", "must be ≥ failed_logins")
+        raise ConfigError("brute_force.critical_count", "must be at least the failed logins")
 
     def _str_list(section: str, key: str, allow_empty: bool = False) -> list[str]:
         val = cfg.get(section, {}).get(key)
@@ -223,6 +268,8 @@ def validate_thresholds(cfg: dict[str, Any]) -> dict[str, Any]:
     ids = bf.get("windows_event_ids")
     if not isinstance(ids, list) or not all(isinstance(i, int) and not isinstance(i, bool) for i in ids):
         raise ConfigError("brute_force.windows_event_ids", "expected a list of integers")
+    if not all(1 <= i <= 65535 for i in ids):
+        raise ConfigError("brute_force.windows_event_ids", "event IDs must be between 1 and 65535")
     for section, key in (("app", "seed_demo_data"), ("encoded_command", "enabled"),
                          ("temp_drops", "enabled"), ("temp_drops", "auto_scan"), ("password_spraying", "enabled"),
                          ("valid_accounts", "enabled"), ("persistence", "enabled"), ("sigma", "enabled"),
@@ -369,15 +416,27 @@ class ConfigRulesLoader:
         with self._lock:
             merged = validate_thresholds(_deep_merge(self._thresholds, new))
             changes = self._diff(self._thresholds, merged)
-            _atomic_write_text(self.thresholds_path, yaml.safe_dump(merged, sort_keys=False, allow_unicode=True))
+            _atomic_write_text(self.thresholds_path, dump_thresholds(merged))
             self._thresholds = merged
         for text in changes:
             self.db.append_audit("THRESHOLD_UPDATE", text, actor)
         self._emit("thresholds_changed", copy.deepcopy(merged))
         return copy.deepcopy(merged)
 
+    def preview_thresholds(self, new: dict[str, Any]) -> tuple[dict[str, Any], str, list[str]]:
+        """What saving ``new`` would do: (validated config, YAML text, audit lines). Raises ConfigError.
+        Pure: no disk, no database."""
+        with self._lock:
+            merged = validate_thresholds(_deep_merge(self._thresholds, new))
+            return merged, dump_thresholds(merged), self._diff(self._thresholds, merged)
+
     @staticmethod
     def _diff(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
+        def show(value: Any, unit: str) -> str:
+            if isinstance(value, bool):
+                return "on" if value else "off"
+            return f"{value}{unit}"
+
         out: list[str] = []
         for section, values in new.items():
             if not isinstance(values, dict):
@@ -386,14 +445,16 @@ class ConfigRulesLoader:
                 before = old.get(section, {}).get(key)
                 if before == value:
                     continue
-                if (section, key) in _AUDIT_LABELS:
-                    label, unit = _AUDIT_LABELS[(section, key)]
-                    out.append(f"Threshold updated ({label}: {before}{unit} → {value}{unit})")
-                elif isinstance(value, list) and isinstance(before, list):
+                named = FIELD_LABELS.get((section, key))
+                if isinstance(value, list) and isinstance(before, list):
                     added = [x for x in value if x not in before]
                     removed = [x for x in before if x not in value]
-                    parts = [f"+{x}" for x in added] + [f"-{x}" for x in removed]
-                    out.append(f"Config updated ({section}.{key}: {', '.join(parts) or 'reordered'})")
+                    change = ", ".join([f"+{x}" for x in added] + [f"-{x}" for x in removed]) or "reordered"
+                    out.append(f"Threshold updated ({named[0]}: {change})" if named
+                               else f"Config updated ({section}.{key}: {change})")
+                elif named:
+                    label, unit = named
+                    out.append(f"Threshold updated ({label}: {show(before, unit)} → {show(value, unit)})")
                 else:
                     out.append(f"Config updated ({section}.{key}: {before} → {value})")
         return out

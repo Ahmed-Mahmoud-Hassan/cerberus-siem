@@ -1,0 +1,13 @@
+{
+  "rule_id": "SIGMA_LINUX_USER_CREATED_01",
+  "expect": {
+    "rule_id": "SIGMA_LINUX_USER_CREATED_01",
+    "count": 0
+  },
+  "events": [
+    {
+      "kind": "linux",
+      "line": "Jan 15 08:00:00 ubuntu-node-01 useradd[5120]: new group: name=cerberus-tmp, GID=1002"
+    }
+  ]
+}

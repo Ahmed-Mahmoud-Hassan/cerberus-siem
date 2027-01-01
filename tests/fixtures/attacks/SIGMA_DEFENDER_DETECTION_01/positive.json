@@ -1,0 +1,48 @@
+{
+  "rule_id": "SIGMA_DEFENDER_DETECTION_01",
+  "expect": {
+    "rule_id": "SIGMA_DEFENDER_DETECTION_01",
+    "count": 1,
+    "severity": "HIGH",
+    "techniques": [
+      "T1204.002"
+    ]
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 1116,
+      "channel": "Microsoft-Windows-Windows Defender/Operational",
+      "level": 3,
+      "data": {
+        "Product Name": "Microsoft Defender Antivirus",
+        "Product Version": "4.18.26110.10",
+        "Threat Name": "Virus:DOS/EICAR_Test_File",
+        "Severity Name": "Severe",
+        "Category Name": "Virus",
+        "Path": "file:_C:\\Users\\j.doe\\Downloads\\eicar_fixture.com",
+        "Detection User": "LAB\\j.doe",
+        "Process Name": "C:\\Windows\\explorer.exe"
+      }
+    },
+    {
+      "kind": "windows",
+      "t": 3,
+      "event_id": 1117,
+      "channel": "Microsoft-Windows-Windows Defender/Operational",
+      "level": 3,
+      "data": {
+        "Product Name": "Microsoft Defender Antivirus",
+        "Product Version": "4.18.26110.10",
+        "Threat Name": "Virus:DOS/EICAR_Test_File",
+        "Severity Name": "Severe",
+        "Category Name": "Virus",
+        "Action Name": "Quarantine",
+        "Path": "file:_C:\\Users\\j.doe\\Downloads\\eicar_fixture.com",
+        "Detection User": "LAB\\j.doe",
+        "Process Name": "C:\\Windows\\explorer.exe"
+      }
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "rule_id": "SIGMA_LSASS_ACCESS_01",
+  "expect": {
+    "rule_id": "SIGMA_LSASS_ACCESS_01",
+    "count": 1,
+    "severity": "CRITICAL",
+    "techniques": [
+      "T1003.001"
+    ]
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 10,
+      "channel": "Microsoft-Windows-Sysmon/Operational",
+      "level": 4,
+      "data": {
+        "UtcTime": "2027-01-15 08:00:00.000",
+        "SourceProcessId": "4120",
+        "SourceImage": "C:\\Users\\Public\\tool.exe",
+        "TargetProcessId": "624",
+        "TargetImage": "C:\\Windows\\System32\\lsass.exe",
+        "GrantedAccess": "0x1010",
+        "SourceUser": "LAB\\j.doe",
+        "TargetUser": "NT AUTHORITY\\SYSTEM"
+      }
+    }
+  ]
+}

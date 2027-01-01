@@ -1,6 +1,6 @@
 # Cerberus SIEM — Upgrade Progress Plan
 
-> **Status:** Phase 1 done and verified (see §2.11 Results). Phases 2 and 3 approved. Phase 4 implemented and tested (see §5 Results), awaiting approval. Phases 2–4 are not committed yet.
+> **Status:** Phase 1 done and verified (see §2.11 Results). Phases 2–4 approved, committed and pushed (a8ed639). Phase 5 stages 5A and 5B done and tested (§6 Results), awaiting approval; all post-a8ed639 work is uncommitted.
 >
 > **Sources:** requirement wording from `docs/Cerberus SIEM App Report.pdf` (FR-01…FR-31, used for all FR numbers here). Design merged from `FEATURE_EXPANSION_PLAN.md` and the upgrade implementation prompt; §1 records which side won on each point and why. `FEATURE_EXPANSION_PLAN.md` is kept for reference but this file supersedes it.
 >
@@ -473,7 +473,7 @@ The Startup-folder rule uses a separate `persistence.watch_paths` list in `thres
   - Settings tab **AI Triage**: enable, endpoint, model, timeout, remote opt-in, **Test Connection** (checks `/api/tags` and that the model is installed) and Save (audited `AI_TRIAGE_SETTINGS`).
 - Network errors read plainly, for example "connection refused" rather than `[WinError 10061]`.
 
-*Threat Coverage page* (sidebar, between Investigation and Settings).
+*Threat Coverage page* (**removed on 2027-01-01 at the user's request**: the tab, `coverage_view.py`, `src/engines/coverage.py`, `Database.coverage_counts` / `tagged_alert_count`, their styles and tests. Telemetry sources and their how-to text stay on Settings → Collection & Remote Agent; blind rule counts stay on the Detection Rules card and in the Rule Inspector. The notes below describe the page as it was.) (First a sidebar page; moved on 2026-12-31 into a **Settings tab**, after Detection & Rules, and redesigned per `Threat Coverage Page.txt`: coverage bar, compact telemetry strip with how-to callouts only for missing sources, tiles with an alert-count pill and a status dot, All / Detectable / Blind / Has Alerts filter, **Hide uncovered** on by default; 326 tests pass).
 - **Header:** stat boxes for detectable, blind and not covered techniques, plus alerts with ATT&CK tags.
 - **Telemetry sources:** each one says how to enable it and how many blind rules need it.
 - **ATT&CK matrix:**
@@ -507,11 +507,164 @@ The Startup-folder rule uses a separate `persistence.watch_paths` list in `thres
 
 ---
 
-## 6. Later (not scheduled)
+## 6. Phase 5 — Remaining ATT&CK Detections (5A and 5B done, awaiting approval)
 
-The remaining detections from `FEATURE_EXPANSION_PLAN.md` §4–5 that aren't in Phase 1 (log clearing, audit-policy change, suspicious services, PsExec, account/group changes, admin shares, LOLBins, recovery inhibition, credential dumping, discovery bursts, Defender tampering, ransomware-like file activity), plus Sysmon 3/10/13 and Defender-log parsers. Each would follow the Phase 1 rule pattern (Sigma + fixtures + benign replay).
+The rest of `FEATURE_EXPANSION_PLAN.md` §4–5.
+- **Already covered by Phases 1–2:** password spraying, brute force then success (Windows and SSH), PowerShell download cradle and file download, scheduled task (4698 and `schtasks`), run keys (PowerShell and `reg add`), startup folder, Office app spawning a shell, `certutil`/`bitsadmin`/`curl` downloads, crontab edits.
+- **This phase:** everything else, in two stages with an approval between them.
+
+**Rule pattern (same as Phase 1).**
+- Each rule is a built-in Sigma rule in `src/core/data/sigma_rules/`, or a correlation rule for counts. Python only where Sigma can't express it.
+- Each rule gets ATT&CK tags, a `requires:` telemetry flag, a positive and a benign fixture in `tests/attack_fixtures.py`, and triage guidance steps.
+- Each new technique is added to the catalogue, so it shows on Threat Coverage with its name and mitigation.
+
+### 6.1 Stage 5A — rules on telemetry already collected (Security, System, PowerShell, auth.log)
+
+Parsers already exist for 7045, 5140, 1102, 4720/4728/4732/4740 and sudo. Only System 104 and Security 4719 need adding.
+
+| Rule | Technique | Logic | Requires | Level |
+|---|---|---|---|---|
+| Security log cleared | T1070.001 | Security 1102 | `security_log` | high |
+| System / other log cleared | T1070.001 | System 104 *(new parser)* | — | high |
+| Audit policy changed | T1562.002 | 4719 *(new parser)*; high when a category is turned off | `security_log` | medium/high |
+| Suspicious service installed | T1543.003 | 7045 with the image in a user-writable path, or a script host / `cmd /c` | — | high |
+| PsExec-style service | T1569.002, T1021.002 | 7045 `PSEXESVC`, or a random 8-character name with an `ADMIN$`/`%SystemRoot%` image | — | high |
+| Local account created | T1136.001 | 4720 | `security_log` | medium |
+| Added to privileged group | T1098 | 4728/4732 to Administrators, Remote Desktop Users, Domain/Enterprise Admins | `security_log` | high (critical by scoring) |
+| Account locked out | T1110 | 4740 | `security_log` | medium |
+| Admin share accessed remotely | T1021.002 | 5140 to `C$`/`ADMIN$` from a non-loopback IP (`IPC$` excluded: too noisy) | `security_log` | medium |
+| PowerShell obfuscation | T1027 | 4104: > 5 `[char]` with `-join`, `-bxor` loops, or heavy backtick / `+'…'` splitting | — (4104 auto-logged) | medium |
+| AMSI / script logging tampering | T1562.001 | 4104: `AmsiUtils`, `amsiInitFailed`, or turning off `EnableScriptBlockLogging` | — | high |
+| Defender tampering (PowerShell) | T1562.001 | 4104: `Set-MpPreference -Disable*`, `Add-MpPreference -Exclusion*` | — | high |
+| Linux sudo failures | T1548.003 | correlation: ≥ 3 sudo incorrect-password events per user in 5 min | `linux_syslog` | medium |
+| Linux user created | T1136.001 | `useradd` / `new user:` line *(small parser addition)* | `linux_syslog` | medium |
+
+**Catalogue additions:** T1070, T1070.001, T1562, T1562.001, T1562.002, T1543, T1543.003, T1569, T1569.002, T1021, T1021.002, T1136, T1136.001, T1098, T1548, T1548.003.
+
+### 6.2 Stage 5B — rules that need Sysmon, command-line auditing or the Defender log
+
+**Parsers:**
+- Sysmon 3 (network connection), 10 (process access) and 13 (registry value set).
+- Defender Operational 1116/1117 (malware detected / action taken), 5001 (real-time protection off) and 5007 (configuration changed).
+- New telemetry flag `defender_log`, shown on Threat Coverage.
+
+| Rule | Technique | Logic | Requires | Level |
+|---|---|---|---|---|
+| Recovery inhibition | T1490 | `vssadmin delete shadows`, `wmic shadowcopy delete`, `wbadmin delete catalog`, `bcdedit … recoveryenabled no` | `cmdline_auditing\|sysmon` | critical |
+| SAM / SECURITY hive saved | T1003.002 | `reg save HKLM\SAM` / `SECURITY` / `SYSTEM` | `cmdline_auditing\|sysmon` | high |
+| LSASS memory access | T1003.001 | Sysmon 10 to `lsass.exe` with read access from a non-system process; or `procdump … lsass`, `comsvcs.dll MiniDump` | `sysmon` (command-line variant: `cmdline_auditing\|sysmon`) | critical |
+| Run key set (Sysmon) | T1547.001 | Sysmon 13 under `…\CurrentVersion\Run(Once)` | `sysmon` | medium |
+| Discovery burst | T1087, T1069, T1082, T1016 | correlation: ≥ 4 distinct recon commands by one user in 5 min | `cmdline_auditing\|sysmon` | medium |
+| Signed-binary proxy execution | T1218 | `mshta http…`, `regsvr32 /i:http`, `rundll32 javascript:`, `certutil -decode` | `cmdline_auditing\|sysmon` | high |
+| Script host from a user folder | T1059.005, T1059.007 | `wscript`/`cscript`/`mshta` running a file from Downloads, Temp or AppData | `cmdline_auditing\|sysmon` | medium |
+| Script host connects out | T1071.001 | Sysmon 3 from `powershell`/`mshta`/`rundll32`/`regsvr32` to a public IP | `sysmon` | medium |
+| Defender protection disabled | T1562.001 | Defender 5001; 5007 changing an exclusion | `defender_log` | high |
+| Defender malware detection | T1204 (contextual) | Defender 1116/1117 → alert; linked to an open Cerberus alert on the same file | `defender_log` | high |
+
+**Catalogue additions:** T1490, T1003, T1003.001, T1003.002, T1087, T1069, T1082, T1016, T1218, T1059.005, T1059.007, T1071, T1071.001.
+
+**Not proposed:**
+- *Ransomware-like file activity* (T1486). It needs the file watcher extended to user folders, with rename-rate tracking per process. The watcher sees no process ids without Sysmon, so it would be noisy. I suggest leaving it out unless you want it.
+- Linux `authorized_keys` changes (needs auditd).
+
+### 6.3 Checks for each stage
+- [x] A positive and a benign fixture per rule, checking the alert, its ATT&CK tags and its severity band. *(5A, 5B)*
+- [x] **Benign replay:** the ~100k events in the live database run through all rules, and every resulting alert is reviewed (justified, or fixed with an exclusion). *(5A, 5B)*
+- [ ] **By hand, non-admin:** a harmless obfuscated PowerShell string fires the obfuscation rule. AMSI tampering is tested with fixtures only, since Defender may block the real strings.
+- [x] **By hand, admin (5A):** *(done by the user on 2026-12-31: both alerts were raised live)*
+  - `net user cerberus-tmp /add` raises Local account created.
+  - `net localgroup Administrators cerberus-tmp /add` raises Added to privileged group.
+  - `net user cerberus-tmp /delete` to clean up.
+- [x] Log clearing, PsExec, recovery inhibition and LSASS are tested with fixtures only. No real log is cleared and no shadow copy is deleted.
+- [x] Threat Coverage shows the new techniques (blind where telemetry is missing). *(5A, 5B)*
+- [-] The full suite passes, and the burst test stays within ±10%. *(suite passes; Security-log throughput unchanged by 5B; the burst itself can't be certified to ±10% on this machine)*
+
+**Results, stage 5A (2026-12-31, uncommitted):** implemented and tested; awaiting approval before 5B.
+
+*What was added.*
+- 14 built-in Sigma rules (13 files plus the sudo correlation, which has a building-block rule that raises no alert of its own), each with a positive and a benign fixture and triage steps. Rule ids: `SIGMA_SEC_LOG_CLEARED_01`, `SIGMA_EVENTLOG_CLEARED_01`, `SIGMA_AUDIT_POLICY_01`, `SIGMA_SERVICE_SUSPICIOUS_01`, `SIGMA_PSEXEC_SERVICE_01`, `SIGMA_LOCAL_ACCOUNT_01`, `SIGMA_PRIV_GROUP_ADD_01`, `SIGMA_ACCOUNT_LOCKOUT_01`, `SIGMA_ADMIN_SHARE_01`, `SIGMA_PS_OBFUSCATION_01`, `SIGMA_AMSI_TAMPER_01`, `SIGMA_DEFENDER_TAMPER_PS_01`, `SIGMA_SUDO_FAILURES_01`, `SIGMA_LINUX_USER_CREATED_01`.
+- 16 catalogue techniques (33 in total). New alert categories Defense Evasion, Privilege Escalation and Lateral Movement (alert filters, and the dashboard's "Other ATT&CK Detections" group).
+- Parsers: System 104 is read as a log clear only when the provider is `Microsoft-Windows-Eventlog` (handlers can now be keyed by provider). Security 4719 decodes the audit category and change (for example "Success removed"). 4728/4732 now name the added member instead of the group.
+- PowerShell script-block rules now require `scriptblock_logging` (the default "suspicious blocks only" logging counts as available), so Threat Coverage reports them correctly.
+
+*Differences from the table above.*
+- Audit policy: changes made by the computer account (Group Policy refresh) are ignored unless they turn auditing off.
+- Local account: computer accounts (`name$`) are ignored. Privileged group also matches by well-known SID (`S-1-5-32-544`, `-555`, `-551`, domain `-512/-518/-519`), so non-English group names work, and adds Backup Operators, Schema Admins and 4756.
+- Privileged group stays **high** (80): the privileged-target modifier applies to the account itself, not to group membership.
+- Obfuscation: after the replay (below) it needs a run of 6 consecutive `[char]` code casts (not 6 anywhere plus `-join`), or at least 2 backticks inside one Verb-Noun name.
+
+*Benign replay* (all 134,173 events in a copy of the live database):
+- First pass: the obfuscation rule fired 14 times, all on VS Code's own PowerShell shell-integration script (scattered `[char]0x1b` casts, and `oh-my-posh`a`, where the backtick is a bell escape). Fixed by tightening the rule as above: now 0 of 2,166 real script blocks match, and the attack forms still do.
+- The admin-share rule fired 169 times, all on the seed demo data (synthetic LAB-PC hosts opening ADMIN$/C$ from 192.168.1.x). That is the intended behaviour, and existing rows are not re-alerted.
+- 52 System 104 events from a USB smart-card driver are correctly *not* treated as log clears.
+- 279 real sudo lines, 2,166 script blocks and 1 real service install raised nothing.
+
+*Performance.*
+- The new script-block regexes first made the engine about 2× slower on 4104 events.
+- Fixes:
+  - each regex now sits behind a cheap substring check and starts on a rare character;
+  - Sigma `contains` / `startswith` / `endswith` with plain values now use a substring test instead of an anchored `.*` regex, which speeds up every rule;
+  - long texts are lowercased once per event, not once per test;
+  - Linux rules are indexed by program name.
+- After the fixes: 4104 events +29% (about 37 µs per block), and the full 134k replay is within noise of the old rule set.
+- 60k burst test, interleaved against a worktree of `a8ed639`: base 29.3 / 36.0 / 30.4 s, new 32.2 / 23.0 / 25.6 s. No regression, but run-to-run spread on this machine is about ±20%, as in Phase 1.
+
+*Tests.* 334 tests pass. New tests cover the 28 fixtures, the 104 / 4719 / 4732 parser changes, the literal fast path and the Linux program index. The built-in rule test allows an untagged building-block rule.
+
+*UI fix found while checking.* On Threat Coverage the tallest column (Defense Evasion, 10 tiles) squashed one sub-technique tile, because tiles were measured at the column width instead of their own narrower width. Each tile is now measured at its own width and never squeezed.
+
+*Verified by hand (2026-12-31).* The user ran the admin steps: Local account created (MEDIUM) and Added to privileged group (HIGH) were raised live at 21:01. The group alert named the member only by SID, since Windows logs local members without a name; fixed in 5B (see below).
+
+*Not verified yet:* the harmless obfuscated PowerShell string by hand, for example `& ([char]87+[char]114+[char]105+[char]116+[char]101+[char]45+[char]72+[char]111+[char]115+[char]116) hi`. With script block logging only "partial" (the default), PowerShell logs a block only when it looks suspicious to PowerShell itself, so this needs full script block logging turned on to be sure it reaches the log.
+
+**Results, stage 5B (2026-12-31, uncommitted):** implemented and tested; awaiting approval.
+
+*What was added.*
+- 11 built-in Sigma rules, each with a positive and a benign fixture and triage steps: `SIGMA_RECOVERY_INHIBIT_01`, `SIGMA_SAM_HIVE_SAVE_01`, `SIGMA_LSASS_ACCESS_01` (Sysmon 10), `SIGMA_LSASS_DUMP_CMD_01` (ProcDump / comsvcs MiniDump; split from the Sysmon rule because Sigma rules have one log source), `SIGMA_RUNKEY_SYSMON_01`, `SIGMA_RECON_BURST_01` (correlation with a building block), `SIGMA_LOLBIN_PROXY_01`, `SIGMA_SCRIPT_USER_FOLDER_01`, `SIGMA_SCRIPT_HOST_NET_01`, `SIGMA_DEFENDER_DISABLED_01`, `SIGMA_DEFENDER_DETECTION_01`.
+- 14 catalogue techniques (47 in total): the 13 planned plus T1140 (Deobfuscate/Decode), which is what `certutil -decode` really is; it is a secondary tag on the proxy-execution rule.
+- New alert categories Discovery, Impact and Malware (Defender). Defender detections count under the dashboard's "YARA / Hash Malware Hits".
+- Parsers:
+  - Sysmon 10 (process access) and 13 (registry value set).
+  - Defender 1116/1117 (threat, file path from the `Path` field, user, action), 5001 and 5007, keyed by provider.
+  - Sigma log sources `process_access`, `registry_set` / `registry_event` and `service: windefend`. Field aliases `NewValue`, `ThreatName` and others map to Defender's field names with spaces.
+- Telemetry flag `defender_log`: on when the Defender Operational log is readable (no admin needed) **and** listed in `collectors.windows_channels`. The channel was added to the defaults and to `config/thresholds.yaml`. An existing install, such as the `dist` exe's own config, needs it added by hand; the Telemetry Sources card says how.
+- New Sigma extension `cerberus: link_same_file: true`. When the alert is created, every open alert on the same file and host gets a System note naming it, and the new alert lists them. The Defender detection rule uses it.
+- 4728/4732 member names: a SID-only member is resolved from an earlier 4720 for the same SID, or by a local SID lookup when the event comes from this machine.
+
+*Differences from the table above.*
+- LSASS (Sysmon): source programs under System32 / SysWOW64 and Defender's own folders are excluded.
+- Discovery burst: counts distinct programs (`Image`) per host and user. `net1.exe` started by `net.exe` counts as the same command.
+- Defender tampering (5007): only the exact settings that switch protection off, or an added exclusion. The real log here has frequent `...\IPS\DisableBmNetworkSensor` and config-hash changes that a looser `Disable*` match would flag.
+- Run key (Sysmon): medium, raised to high when the value starts a script host or a program in Temp, Public or Downloads.
+
+*Benign replay* (135,394 database events plus all 16,607 events of this machine's real Defender log, parsed as the collector would; no Sysmon here): 0 alerts from 5B rules and 0 Defender parse errors. The only new alerts in the database were the 5A admin test above.
+
+*Performance.*
+- The tampering rule now runs only on 5001/5007.
+- New general speedup: plain values of one field are tested in one call (a set for exact values, a suffix tuple for `endswith`, one loop for `contains`). This made the existing rules faster too.
+- Database events: +0.2% against the 5A rule set.
+- Defender events: about 10 µs more each, almost all of it decoding each 5007 event to read its New Value.
+- Process starts: about 30 µs more each with the 7 new process rules.
+- The 60k burst test (Security events) passes, at 26.3 s in the parallel run.
+
+*Tests.* 339 tests pass. New: 22 fixtures, parser tests for Sysmon 10/13, Defender and SID-name resolution, a linking test (a Defender detection notes the open temp-drop alert on the same file, not an unrelated one, and never a resolved one), and the `defender_log` flag. Three older tests used `registry_set` or T1003.001 as their example of something unsupported; they now use `image_load` and T1558.003.
+
+*Not verified yet:*
+- Sysmon rules on a machine with Sysmon (not installed here).
+- A real Defender detection. The harmless EICAR test file saved as `Downloads\eicar_test.exe` should raise both the temp-drop alert and `SIGMA_DEFENDER_DETECTION_01`, with the two linked.
 
 ---
+
+## 6b. Settings — Rule Tuning (2027-01-01, awaiting approval)
+
+- **Rule Tuning dialog** (`src/ui/dialogs/rule_tuning_dialog.py`), opened from the Active Thresholds card: tabs Authentication · Execution & Sigma · Files & Persistence · Auto-Scan · Scoring · Raw YAML. Covers every key of `brute_force`, `password_spraying`, `valid_accounts`, `encoded_command`, `sigma`, `temp_drops`, `persistence`, `auto_scan`, `scoring`; the other sections appear only in the read-only YAML preview.
+- Values are checked while editing with the save's own validator (`ConfigRulesLoader.preview_thresholds`); the "critical at" rule is now an error instead of a silent raise. Save & Apply is enabled only with valid changes; Reset to Defaults changes the fields only; closing with changes asks first.
+- Saves go through `save_thresholds` on the pool: atomic write, one audit entry per change with readable names (`FIELD_LABELS`), `thresholds_changed` hot-reload.
+- The Detection Thresholds card became a read-only **Active Thresholds** summary; the temp watch-path list moved into the dialog; the Settings leave prompt was removed (nothing left to edit on the page).
+- Fix: the temp / Startup folder watcher is always created and restarts on a settings change after it stopped as unavailable, so new watch paths apply without a restart.
+- Fix: the Detection Rules "needs" line lists each missing source once ("Sysmon" was repeated).
+- Known: saving rewrites `thresholds.yaml` without its comments (as the old Save did).
+- Tests: `tests/test_rule_tuning.py` (14).
 
 ## 7. Optional Dependencies
 

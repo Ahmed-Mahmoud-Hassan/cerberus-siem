@@ -1,0 +1,68 @@
+title: Reconnaissance Command (building block)
+name: cerberus_recon_command
+id: 3b6d1f2a-8c4e-4a9b-c1d2-5e6f7a8b9c31
+status: stable
+description: A built-in Windows reconnaissance program was started.
+author: Cerberus SIEM
+level: low
+logsource:
+  product: windows
+  category: process_creation
+detection:
+  recon:
+    Image|endswith:
+      - '\whoami.exe'
+      - '\net.exe'
+      - '\net1.exe'
+      - '\systeminfo.exe'
+      - '\ipconfig.exe'
+      - '\nltest.exe'
+      - '\quser.exe'
+      - '\query.exe'
+      - '\arp.exe'
+      - '\route.exe'
+      - '\netstat.exe'
+      - '\hostname.exe'
+      - '\tasklist.exe'
+      - '\dsquery.exe'
+  net_child:
+    Image|endswith: '\net1.exe'
+    ParentImage|endswith: '\net.exe'
+  condition: recon and not net_child
+cerberus:
+  rule_id: SIGMA_RECON_COMMAND_BASE_01
+---
+title: Reconnaissance Burst
+id: 4c7e2a3b-9d5f-4b0c-d2e3-6f7a8b9c0d32
+status: stable
+description: One user ran 4 or more different reconnaissance programs (whoami, net, systeminfo, ipconfig...) on one host within 5 minutes.
+author: Cerberus SIEM
+level: medium
+tags:
+  - attack.discovery
+  - attack.t1087
+  - attack.t1069
+  - attack.t1082
+  - attack.t1016
+correlation:
+  type: value_count
+  rules:
+    - cerberus_recon_command
+  group-by:
+    - Computer
+    - User
+  timespan: 5m
+  condition:
+    gte: 4
+    field: Image
+falsepositives:
+  - Help-desk staff troubleshooting a machine
+cerberus:
+  rule_id: SIGMA_RECON_BURST_01
+  summary: '{count} different reconnaissance programs{for_group} within {window}'
+  guidance:
+    what: Attackers who just got a foothold run a quick series of built-in commands to learn who they are, what groups exist and how the network looks.
+    steps:
+      - Read the commands in the evidence and check whether the user normally does this.
+      - Look at what ran before the burst (a document, a download, a remote logon).
+      - If unexpected, treat the account and host as compromised.

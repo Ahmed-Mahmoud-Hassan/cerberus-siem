@@ -1,0 +1,36 @@
+title: PsExec-Style Remote Service
+id: 7d0f5b6c-2e8a-4c3d-e5f6-9a0b1c2d3e15
+status: stable
+description: A service typical of PsExec or similar remote execution tools was installed (System event 7045).
+author: Cerberus SIEM
+level: high
+tags:
+  - attack.execution
+  - attack.t1569.002
+  - attack.lateral_movement
+  - attack.t1021.002
+logsource:
+  product: windows
+  service: system
+detection:
+  selection:
+    EventID: 7045
+  psexesvc:
+    - ServiceName|contains: 'PSEXESVC'
+    - ImagePath|endswith: '\PSEXESVC.exe'
+  admin_share:
+    ImagePath|contains: '\ADMIN$\'
+  random_binary:
+    ImagePath|re|i: '^"?(%systemroot%|c:\\windows)\\[a-z0-9]{8}\.exe"?$'
+  condition: selection and (psexesvc or admin_share or random_binary)
+falsepositives:
+  - Administrators using PsExec on purpose
+cerberus:
+  rule_id: SIGMA_PSEXEC_SERVICE_01
+  summary: 'PsExec-style service {ServiceName} on {host}: {ImagePath}'
+  guidance:
+    what: PsExec-like tools copy a program to the ADMIN$ share and start it as a temporary service, which lets someone run commands on this host from another machine.
+    steps:
+      - Find the logon just before the service install (4624 type 3) to learn the source host and account.
+      - Ask whether an administrator ran a remote tool at that time.
+      - If not, isolate the host, check the source host too and reset the account's password.

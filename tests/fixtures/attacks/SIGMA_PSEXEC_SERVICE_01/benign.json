@@ -1,0 +1,23 @@
+{
+  "rule_id": "SIGMA_PSEXEC_SERVICE_01",
+  "expect": {
+    "rule_id": "SIGMA_PSEXEC_SERVICE_01",
+    "count": 0
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 7045,
+      "channel": "System",
+      "level": 4,
+      "data": {
+        "ServiceName": "gupdate",
+        "ImagePath": "\"C:\\Program Files (x86)\\Google\\Update\\GoogleUpdate.exe\" /svc",
+        "ServiceType": "user mode service",
+        "StartType": "demand start",
+        "AccountName": "LocalSystem"
+      }
+    }
+  ]
+}

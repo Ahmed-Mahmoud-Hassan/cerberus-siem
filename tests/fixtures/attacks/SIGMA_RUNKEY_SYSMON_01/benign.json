@@ -1,0 +1,25 @@
+{
+  "rule_id": "SIGMA_RUNKEY_SYSMON_01",
+  "expect": {
+    "rule_id": "SIGMA_RUNKEY_SYSMON_01",
+    "count": 0
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 13,
+      "channel": "Microsoft-Windows-Sysmon/Operational",
+      "level": 4,
+      "data": {
+        "UtcTime": "2027-01-15 08:00:00.000",
+        "EventType": "SetValue",
+        "ProcessId": "2210",
+        "Image": "C:\\Windows\\explorer.exe",
+        "TargetObject": "HKU\\S-1-5-21-1111111111-2222222222-3333333333-1001\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RecentDocs\\.txt",
+        "Details": "Binary Data",
+        "User": "LAB\\j.doe"
+      }
+    }
+  ]
+}

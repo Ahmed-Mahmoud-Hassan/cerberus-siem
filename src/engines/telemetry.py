@@ -14,6 +14,8 @@ Flags
                          because PowerShell still auto-logs suspicious script blocks.
 * ``linux_syslog``       a configured Linux log file exists (Linux hosts).
 * ``file_monitor``       at least one watched folder exists (file watcher).
+* ``defender_log``       the Microsoft Defender Operational channel can be read *and* is in
+                         ``collectors.windows_channels`` (it needs no admin rights).
 
 All checks are read-only, need no admin rights and never raise. Run off the GUI thread.
 """
@@ -30,10 +32,11 @@ log = logging.getLogger(__name__)
 FLAG_LABELS = {
     "security_log": "Security log", "sysmon": "Sysmon", "cmdline_auditing": "command-line auditing",
     "scriptblock_logging": "script block logging", "linux_syslog": "Linux syslog", "file_monitor": "file watcher",
+    "defender_log": "Defender log",
 }
 
 
-# How an analyst turns each source on (Settings → Collection; the coverage page reuses it).
+# How an analyst turns each source on (Settings → Collection & Remote Agent).
 FLAG_HOWTO = {
     "security_log": "Run Cerberus as Administrator: Windows only lets administrators read the Security log.",
     "sysmon": "Install Sysinternals Sysmon with a configuration file (sysmon64 -accepteula -i config.xml).",
@@ -43,7 +46,10 @@ FLAG_HOWTO = {
                            "(Administrative Templates → Windows Components → Windows PowerShell).",
     "linux_syslog": "Make /var/log/auth.log (or /var/log/secure) readable by the account running Cerberus.",
     "file_monitor": "Add at least one existing folder under Temp Folder Watch Paths.",
+    "defender_log": "Add 'Microsoft-Windows-Windows Defender/Operational' to collectors → windows_channels in "
+                    "config/thresholds.yaml and restart Cerberus (Microsoft Defender must be the active antivirus).",
 }
+DEFENDER_CHANNEL = "Microsoft-Windows-Windows Defender/Operational"
 PARTIAL_NOTE = {
     "scriptblock_logging": "Only suspicious script blocks are logged by default; enable full logging in "
                            "Group Policy to see every script.",
@@ -90,6 +96,8 @@ def detect_flags(thresholds: dict[str, Any] | None = None) -> dict[str, Any]:
         sbl = _reg_dword(r"SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging",
                          "EnableScriptBlockLogging")
         flags["scriptblock_logging"] = True if sbl == 1 else "partial"
+        collected = th.get("collectors", {}).get("windows_channels") or []
+        flags["defender_log"] = bool(DEFENDER_CHANNEL in collected and _can_read_channel(DEFENDER_CHANNEL))
     else:
         files = th.get("collectors", {}).get("linux_files", [])
         flags["linux_syslog"] = any(os.access(p, os.R_OK) for p in files)
@@ -113,7 +121,7 @@ def missing_requirements(requires: Iterable[str], flags: dict[str, Any]) -> list
 
 
 _OTHER_PLATFORM = {"linux_syslog"} if sys.platform == "win32" else {"security_log", "sysmon", "cmdline_auditing",
-                                                                   "scriptblock_logging"}
+                                                                   "scriptblock_logging", "defender_log"}
 
 
 def describe_requirement(req: str) -> str:

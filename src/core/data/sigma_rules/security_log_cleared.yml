@@ -1,0 +1,27 @@
+title: Security Event Log Cleared
+id: 3f6b1d2e-8a4c-4e9f-a1b2-5c6d7e8f9a11
+status: stable
+description: The Security event log was cleared (Security event 1102), which removes the audit trail.
+author: Cerberus SIEM
+level: high
+tags:
+  - attack.defense_evasion
+  - attack.t1070.001
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID: 1102
+  condition: selection
+falsepositives:
+  - An administrator clearing a full log by hand (rare on a managed host)
+cerberus:
+  rule_id: SIGMA_SEC_LOG_CLEARED_01
+  summary: 'Security log cleared on {host}{by_user}'
+  guidance:
+    what: Clearing the Security log erases the record of logons, process starts and other activity, which attackers do to hide what they did.
+    steps:
+      - Ask the account that cleared the log whether it was planned.
+      - Look at alerts and events on the host from just before the clear, including any copies forwarded elsewhere.
+      - If nobody can explain it, treat the host as compromised and reset that account's password.

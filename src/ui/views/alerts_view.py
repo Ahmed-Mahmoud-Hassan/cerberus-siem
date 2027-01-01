@@ -373,7 +373,7 @@ class AlertsView(QWidget):
 
     @Slot(dict)
     def apply_filters(self, filters: dict[str, Any]) -> None:
-        """Inbound route (Dashboard / Coverage drill-downs, Investigation 'Back'):
+        """Inbound route (Dashboard drill-downs, Investigation 'Back'):
         {tab, severity, category, source, tactic, technique, time}."""
         for key, combo in (("severity", self.severity), ("category", self.category), ("source", self.source),
                            ("tactic", self.tactic)):

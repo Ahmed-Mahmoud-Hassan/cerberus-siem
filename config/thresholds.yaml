@@ -82,7 +82,7 @@ pipeline:
   batch_size: 500
   flush_interval_ms: 250
 collectors:
-  windows_channels: ["Security", "System", "Application", "Microsoft-Windows-PowerShell/Operational", "Microsoft-Windows-Sysmon/Operational"]
+  windows_channels: ["Security", "System", "Application", "Microsoft-Windows-PowerShell/Operational", "Microsoft-Windows-Sysmon/Operational", "Microsoft-Windows-Windows Defender/Operational"]
   linux_files: ["/var/log/auth.log", "/var/log/secure", "/var/log/syslog", "/var/log/messages", "/var/log/ufw.log"]
   poll_interval_ms: 250
   reconnect_max_seconds: 5

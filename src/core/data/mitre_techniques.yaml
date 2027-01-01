@@ -134,3 +134,196 @@ techniques:
     tactics: [execution]
     description: A malicious file run by the user (executable, script or macro document).
     mitigation: Quarantine the file and check where it came from.
+
+  T1070:
+    name: Indicator Removal
+    tactics: [defense-evasion]
+    description: Deleting or changing artifacts such as logs, files or history to hide an intrusion.
+    mitigation: Forward logs off the host so a local wipe does not erase them; restrict who can clear logs.
+
+  T1070.001:
+    name: Clear Windows Event Logs
+    parent: T1070
+    tactics: [defense-evasion]
+    description: Windows event logs cleared (wevtutil cl, Clear-EventLog or the Event Viewer) to remove evidence.
+    mitigation: Keep a copy of the logs elsewhere; investigate what happened on the host just before the clear.
+
+  T1562:
+    name: Impair Defenses
+    tactics: [defense-evasion]
+    description: Disabling or weakening security tools, logging or other defensive controls.
+    mitigation: Use tamper protection; alert on changes to security settings; limit administrative rights.
+
+  T1562.001:
+    name: Disable or Modify Tools
+    parent: T1562
+    tactics: [defense-evasion]
+    description: Antivirus, AMSI or script logging switched off or bypassed so malicious code is not seen.
+    mitigation: Turn on Defender tamper protection; review exclusions and policy changes regularly.
+
+  T1562.002:
+    name: Disable Windows Event Logging
+    parent: T1562
+    tactics: [defense-evasion]
+    description: Audit policy or the event log service changed so that activity stops being recorded.
+    mitigation: Enforce audit policy through Group Policy; alert when auditing for a category is removed.
+
+  T1543:
+    name: Create or Modify System Process
+    tactics: [persistence, privilege-escalation]
+    description: A system-level process such as a service created or changed to run a program repeatedly.
+    mitigation: Restrict who can create services; review new services and their program paths.
+
+  T1543.003:
+    name: Windows Service
+    parent: T1543
+    tactics: [persistence, privilege-escalation]
+    description: A Windows service installed or changed to run a malicious program, often as SYSTEM.
+    mitigation: Check the service binary path and signer; remove services nobody can explain.
+
+  T1569:
+    name: System Services
+    tactics: [execution]
+    description: The service manager used to run a program or command.
+    mitigation: Limit remote service creation rights; block inbound SMB from workstations.
+
+  T1569.002:
+    name: Service Execution
+    parent: T1569
+    tactics: [execution]
+    description: A temporary service created to run a command, as PsExec and similar tools do.
+    mitigation: Restrict administrative shares and remote service control to admin jump hosts.
+
+  T1021:
+    name: Remote Services
+    tactics: [lateral-movement]
+    description: Valid accounts used with remote services (SMB, RDP, WinRM, SSH) to move between hosts.
+    mitigation: Limit which accounts may log on remotely; segment the network; use MFA.
+
+  T1021.002:
+    name: SMB/Windows Admin Shares
+    parent: T1021
+    tactics: [lateral-movement]
+    description: Hidden administrative shares (C$, ADMIN$) used to copy files to or run code on another host.
+    mitigation: Block SMB between workstations; use unique local administrator passwords (LAPS).
+
+  T1136:
+    name: Create Account
+    tactics: [persistence]
+    description: A new account created to keep access to a system.
+    mitigation: Alert on new accounts; restrict who can create them; review accounts regularly.
+
+  T1136.001:
+    name: Local Account
+    parent: T1136
+    tactics: [persistence]
+    description: A local account created on a Windows or Linux host.
+    mitigation: Check who created the account and why; disable accounts nobody requested.
+
+  T1098:
+    name: Account Manipulation
+    tactics: [persistence, privilege-escalation]
+    description: An account changed to keep or widen access, for example by adding it to a privileged group.
+    mitigation: Alert on privileged group changes; review group membership regularly.
+
+  T1548:
+    name: Abuse Elevation Control Mechanism
+    tactics: [privilege-escalation, defense-evasion]
+    description: Elevation controls such as UAC or sudo abused to gain higher privileges.
+    mitigation: Keep elevation rules narrow; require a password for elevation.
+
+  T1548.003:
+    name: Sudo and Sudo Caching
+    parent: T1548
+    tactics: [privilege-escalation, defense-evasion]
+    description: sudo used, guessed at or abused to run commands as root.
+    mitigation: Limit sudoers entries; set a short timestamp_timeout; review failed sudo attempts.
+
+  T1490:
+    name: Inhibit System Recovery
+    tactics: [impact]
+    description: Shadow copies, backups or recovery options deleted or disabled, usually just before ransomware encrypts files.
+    mitigation: Isolate the host at once; keep offline backups; restrict vssadmin, wbadmin and bcdedit to administrators.
+
+  T1003:
+    name: OS Credential Dumping
+    tactics: [credential-access]
+    description: Password hashes or plaintext credentials read from the operating system.
+    mitigation: Enable LSA protection (RunAsPPL) and Credential Guard; limit local administrator rights.
+
+  T1003.001:
+    name: LSASS Memory
+    parent: T1003
+    tactics: [credential-access]
+    description: The memory of lsass.exe read or dumped to extract credentials of logged-on users.
+    mitigation: Enable LSA protection and the ASR rule that blocks credential stealing from LSASS; reset exposed passwords.
+
+  T1003.002:
+    name: Security Account Manager
+    parent: T1003
+    tactics: [credential-access]
+    description: The SAM, SECURITY or SYSTEM registry hive saved to a file to extract local password hashes.
+    mitigation: Delete the saved hive files; rotate local account passwords (LAPS).
+
+  T1087:
+    name: Account Discovery
+    tactics: [discovery]
+    description: Listing local or domain accounts (net user, whoami, quser) to choose targets.
+    mitigation: Expected from administrators; investigate when combined with other reconnaissance from one user.
+
+  T1069:
+    name: Permission Groups Discovery
+    tactics: [discovery]
+    description: Listing local or domain groups and their members (net group, net localgroup).
+    mitigation: Expected from administrators; investigate unusual users or hosts running it.
+
+  T1082:
+    name: System Information Discovery
+    tactics: [discovery]
+    description: Collecting the operating system, patch level and hardware of a host (systeminfo, hostname).
+    mitigation: Expected from administrators; investigate as part of a burst of reconnaissance.
+
+  T1016:
+    name: System Network Configuration Discovery
+    tactics: [discovery]
+    description: Collecting addresses, routes and neighbours of a host (ipconfig, route, arp, nltest).
+    mitigation: Expected from administrators; investigate as part of a burst of reconnaissance.
+
+  T1218:
+    name: System Binary Proxy Execution
+    tactics: [defense-evasion]
+    description: Signed Windows programs (mshta, regsvr32, rundll32) used to run attacker code so it looks trusted.
+    mitigation: Block mshta and script URLs with application control or ASR rules; restrict outbound traffic from these programs.
+
+  T1140:
+    name: Deobfuscate/Decode Files or Information
+    tactics: [defense-evasion]
+    description: Encoded payloads decoded on the host, for example with certutil -decode.
+    mitigation: Scan the decoded file; find what delivered the encoded one.
+
+  T1059.005:
+    name: Visual Basic
+    parent: T1059
+    tactics: [execution]
+    description: VBScript run through wscript, cscript or mshta.
+    mitigation: Disable Windows Script Host where it is not needed; block script files from mail and the web.
+
+  T1059.007:
+    name: JavaScript
+    parent: T1059
+    tactics: [execution]
+    description: JScript run through wscript, cscript or mshta.
+    mitigation: Disable Windows Script Host where it is not needed; open .js files with a text editor by default.
+
+  T1071:
+    name: Application Layer Protocol
+    tactics: [command-and-control]
+    description: Command-and-control traffic hidden in normal protocols such as HTTP(S) or DNS.
+    mitigation: Inspect and filter outbound web traffic; block direct internet access for servers.
+
+  T1071.001:
+    name: Web Protocols
+    parent: T1071
+    tactics: [command-and-control]
+    description: HTTP or HTTPS used to reach an attacker's server.
+    mitigation: Use a web proxy; alert on scripting programs connecting straight to the internet.

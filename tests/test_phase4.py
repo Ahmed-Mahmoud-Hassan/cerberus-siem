@@ -1,10 +1,11 @@
 """Phase 4 — ATT&CK alert filters, incident grouping, AI triage (with a fake Ollama server and the
-rule-based fallback), the coverage matrix and the Log Explorer column setting."""
+rule-based fallback), telemetry flags and the Log Explorer column setting."""
 from __future__ import annotations
 
 import csv
 import json
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -15,13 +16,12 @@ from pathlib import Path
 from PySide6.QtCore import QCoreApplication
 
 import src.core.database as dbmod
-from src.core import mitre
 from src.core.alert_controller import AlertIncidentController
 from src.core.database import Database
 from src.core.event_bus import bus
 from src.core.models import AlertFilter, LogEvent, MitreTag, SecurityAlert
 from src.core.report_exporter import case_payload, export_alerts, export_case
-from src.engines import coverage, slm_triage as st
+from src.engines import slm_triage as st
 
 _APP = QCoreApplication.instance() or QCoreApplication([])
 
@@ -84,14 +84,9 @@ class MitreFilterTests(DbCase):
         self.assertEqual(self.ids(technique="T%"), set())
         self.assertEqual(self.ids(technique="' OR 1=1 --"), set())
 
-    def test_mitre_in_use_and_coverage_counts(self) -> None:
+    def test_mitre_in_use(self) -> None:
         in_use = {(t, tid): n for t, tid, n in self.db.mitre_in_use()}
         self.assertEqual(in_use[("credential-access", "T1110.001")], 1)
-        counts = self.db.coverage_counts()
-        self.assertEqual(counts[("credential-access", "T1110")], 3)       # parent rolls up its subs
-        self.assertEqual(counts[("credential-access", "T1110.003")], 1)
-        self.assertEqual(counts[("defense-evasion", "T1027")], 1)
-        self.assertEqual(self.db.tagged_alert_count(), 4)
 
 
 # ---------------------------------------------------------------------------------- migration
@@ -434,55 +429,61 @@ class TriageTests(DbCase):
             self.assertEqual(res.source, st.SOURCE_FALLBACK)
 
 
-# ---------------------------------------------------------------------------------- coverage
-class CoverageTests(unittest.TestCase):
-    def rule(self, rid: str, state: str, tid: str, tactic: str, requires: list[str] | None = None) -> dict:
-        return {"rule_id": rid, "key": rid, "kind": "sigma", "state": state, "requires": requires or [],
-                "mitre": [{"technique_id": tid, "tactic": tactic, "primary": True}]}
-
-    def test_states_rollup_and_alert_counts(self) -> None:
-        rules = [self.rule("A", "Active", "T1059.001", "execution"),
-                 self.rule("B", "Blind", "T1110.003", "credential-access", ["security_log"]),
-                 self.rule("C", "Disabled", "T1105", "command-and-control"),
-                 {"key": "file:x", "kind": "file", "state": "Invalid", "mitre": []}]
-        m = coverage.build_matrix(rules, {("credential-access", "T1110"): 7}, {"security_log": False})
-        tiles = {(t.tactic, t.technique_id): t for ts in m.tiles.values() for t in ts}
-        self.assertEqual(tiles[("execution", "T1059.001")].state, "active")
-        self.assertEqual(tiles[("execution", "T1059")].state, "active")             # parent rolls up
-        self.assertEqual(tiles[("credential-access", "T1110.003")].state, "blind")
-        self.assertIn("Security log", tiles[("credential-access", "T1110.003")].needs)
-        self.assertEqual(tiles[("command-and-control", "T1105")].state, "disabled")
-        self.assertEqual(tiles[("credential-access", "T1110")].alerts, 7)
-        self.assertEqual(tiles[("credential-access", "T1110.001")].state, "none")   # catalogue, no rule
-        # every catalogue technique appears under each of its tactics
-        for tid, tech in mitre.catalogue().techniques.items():
-            for tac in tech.tactics:
-                self.assertIn((tac, tid), tiles)
-        # tactics keep catalogue order; a sub-technique follows its parent
-        order = [t for t, _ in m.tactics]
-        self.assertEqual(order, [t for t in mitre.catalogue().tactics if t in order])
-        cred = [t.technique_id for t in m.tiles["credential-access"]]
-        self.assertLess(cred.index("T1110"), cred.index("T1110.001"))
-        self.assertEqual(sum(m.counts().values()), len(tiles))
-
-    def test_unknown_technique_from_sigma_gets_a_tile(self) -> None:
-        m = coverage.build_matrix([self.rule("X", "Active", "T1595.002", "reconnaissance")], {}, {})
-        self.assertIn("reconnaissance", m.tiles)
-        ids = [t.technique_id for t in m.tiles["reconnaissance"]]
-        self.assertEqual(ids, ["T1595", "T1595.002"])
-
-    def test_telemetry_rows(self) -> None:
-        rows = coverage.telemetry_rows({"security_log": False, "file_monitor": True},
-                                       {"Security log": 3})
-        by = {r["flag"]: r for r in rows}
-        self.assertEqual(by["file_monitor"]["state"], "active")
-        if "security_log" in by:                             # Windows-only source
-            self.assertEqual(by["security_log"]["state"], "idle")
-            self.assertTrue(by["security_log"]["hint"])
-            self.assertEqual(by["security_log"]["blind_rules"], 3)
-        self.assertEqual(coverage.blind_needs([self.rule("B", "Blind", "T1110", "credential-access",
-                                                         ["security_log"])], {}), {"Security log": 1})
+# ---------------------------------------------------------------------------------- telemetry
+class TelemetryTests(unittest.TestCase):
+    def test_defender_log_flag_needs_the_channel_collected(self) -> None:
+        from unittest import mock
+        from src.engines import telemetry
+        if sys.platform != "win32":
+            self.skipTest("Windows-only source")
+        with mock.patch.object(telemetry, "_can_read_channel", return_value=True):
+            on = telemetry.detect_flags({"collectors": {"windows_channels": [telemetry.DEFENDER_CHANNEL]}})
+            off = telemetry.detect_flags({"collectors": {"windows_channels": ["Security"]}})
+        self.assertTrue(on["defender_log"])
+        self.assertFalse(off["defender_log"])                 # readable but not collected: rules would stay blind
+        self.assertIn("windows_channels", telemetry.FLAG_HOWTO["defender_log"])
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PdfLayoutTests(unittest.TestCase):
+    """Alerts PDF: text is measured, so it never spills into the next column."""
+
+    def setUp(self) -> None:
+        from src.core.report_exporter import _AlertsPDF
+        self.pdf = _AlertsPDF([], "")
+        self.pdf.add_page(orientation="L")
+        self.pdf.set_font("Helvetica", "", 8)
+
+    def test_fit_cuts_by_width(self) -> None:
+        w = 26
+        self.assertEqual(self.pdf._fit("Windows", w), "Windows")
+        cut = self.pdf._fit("Windows Event Log from a very long source name", w)
+        self.assertTrue(cut.endswith("..."))
+        self.assertLessEqual(self.pdf.get_string_width(cut), w - 2.5)
+
+    def test_wrap_keeps_lines_inside_the_column(self) -> None:
+        w = 80
+        text = "5 different accounts failed to log on from 127.0.0.1 within 9 seconds " * 8
+        lines = self.pdf._wrap(text, w)
+        self.assertGreater(len(lines), 1)
+        self.assertLessEqual(len(lines), 4)
+        for line in lines:
+            self.assertLessEqual(self.pdf.get_string_width(line), w - 2.5)
+        self.assertTrue(lines[-1].endswith("..."))                 # cut after 4 lines
+        token = self.pdf._wrap("powershell -enc " + "QUJD" * 80, w)  # unbroken base64 is hard-split
+        for line in token:
+            self.assertLessEqual(self.pdf.get_string_width(line), w - 2.5)
+        self.assertEqual(self.pdf._wrap("short", w), ["short"])
+
+    def test_long_rows_export(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="cerberus_pdf_"))
+        try:
+            rows = [alert(summary="x " * 400, category="A very long category name that will not fit", id=i)
+                    for i in range(1, 40)]
+            out = export_alerts(rows, "long", tmp / "a.pdf", "pdf")
+            self.assertGreater(Path(out).stat().st_size, 1000)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)

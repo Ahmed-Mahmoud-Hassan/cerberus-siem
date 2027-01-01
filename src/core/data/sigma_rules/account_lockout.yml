@@ -1,0 +1,30 @@
+title: Account Locked Out
+id: 0a3c8e9f-5b1d-4f6a-b8c9-2d3e4f5a6b18
+status: stable
+description: An account was locked out after too many failed logons (Security event 4740).
+author: Cerberus SIEM
+level: medium
+tags:
+  - attack.credential_access
+  - attack.t1110
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID: 4740
+  condition: selection
+falsepositives:
+  - A user who forgot a changed password, or an old password saved on a phone or a mapped drive
+cerberus:
+  rule_id: SIGMA_ACCOUNT_LOCKOUT_01
+  summary: 'Account {TargetUserName} locked out on {host}'
+  dedup:
+    key: '{rule_id}|{host}|{TargetUserName}'
+    cooldown_seconds: 900
+  guidance:
+    what: A lockout means many wrong passwords were tried for this account, either by the user or by someone guessing.
+    steps:
+      - Ask the user whether they mistyped their password or changed it recently.
+      - Check the failed logons (4625) before the lockout for the source address (CallerComputerName in the evidence).
+      - If the source is unknown, block it and reset the password before unlocking.

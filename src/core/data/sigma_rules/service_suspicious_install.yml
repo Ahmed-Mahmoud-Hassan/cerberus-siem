@@ -1,0 +1,52 @@
+title: Suspicious Service Installed
+id: 6c9e4a5b-1d7f-4b2c-d4e5-8f9a0b1c2d14
+status: stable
+description: A new service (System event 7045) runs a program from a user-writable folder, a script host, or a shell command.
+author: Cerberus SIEM
+level: high
+tags:
+  - attack.persistence
+  - attack.t1543.003
+  - attack.privilege_escalation
+logsource:
+  product: windows
+  service: system
+detection:
+  selection:
+    EventID: 7045
+  writable_path:
+    ImagePath|contains:
+      - '\AppData\'
+      - '\Temp\'
+      - '\Users\Public\'
+      - '\Downloads\'
+      - '\ProgramData\'
+      - '\Perflogs\'
+  script_host:
+    ImagePath|contains:
+      - 'powershell'
+      - 'pwsh'
+      - 'wscript'
+      - 'cscript'
+      - 'mshta'
+      - 'rundll32'
+      - 'regsvr32'
+  shell_command:
+    ImagePath|contains:
+      - 'cmd /c'
+      - 'cmd.exe /c'
+      - 'cmd /q /c'
+      - 'cmd.exe /q /c'
+      - '%COMSPEC%'
+  condition: selection and (writable_path or script_host or shell_command)
+falsepositives:
+  - Installers that register a helper service under ProgramData
+cerberus:
+  rule_id: SIGMA_SERVICE_SUSPICIOUS_01
+  summary: 'Suspicious service {ServiceName} installed on {host}: {ImagePath}'
+  guidance:
+    what: Services start automatically and usually run as SYSTEM, so a service that runs a script or a program from a user folder is a common way to persist and gain privileges.
+    steps:
+      - Read the service program (ImagePath) and account in the evidence.
+      - Check whether a known installer created it at that time.
+      - If unexpected, stop and delete the service ('sc delete <name>') and scan the program it runs.

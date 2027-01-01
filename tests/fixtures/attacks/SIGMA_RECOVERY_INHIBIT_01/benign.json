@@ -1,0 +1,33 @@
+{
+  "rule_id": "SIGMA_RECOVERY_INHIBIT_01",
+  "expect": {
+    "rule_id": "SIGMA_RECOVERY_INHIBIT_01",
+    "count": 0
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 4688,
+      "data": {
+        "SubjectUserName": "j.doe",
+        "NewProcessId": "0x1f4c",
+        "NewProcessName": "C:\\Windows\\System32\\vssadmin.exe",
+        "CommandLine": "vssadmin.exe list shadows",
+        "ParentProcessName": "C:\\Windows\\explorer.exe"
+      }
+    },
+    {
+      "kind": "windows",
+      "t": 5,
+      "event_id": 4688,
+      "data": {
+        "SubjectUserName": "j.doe",
+        "NewProcessId": "0x1f4c",
+        "NewProcessName": "C:\\Windows\\System32\\bcdedit.exe",
+        "CommandLine": "bcdedit.exe /enum",
+        "ParentProcessName": "C:\\Windows\\explorer.exe"
+      }
+    }
+  ]
+}

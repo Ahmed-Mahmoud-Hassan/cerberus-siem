@@ -1,0 +1,24 @@
+{
+  "rule_id": "SIGMA_LOCAL_ACCOUNT_01",
+  "expect": {
+    "rule_id": "SIGMA_LOCAL_ACCOUNT_01",
+    "count": 1,
+    "severity": "MEDIUM",
+    "techniques": [
+      "T1136.001"
+    ]
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 4720,
+      "data": {
+        "TargetUserName": "cerberus-tmp",
+        "TargetDomainName": "LAB-PC-04",
+        "TargetSid": "S-1-5-21-1111111111-2222222222-3333333333-1005",
+        "SubjectUserName": "j.doe"
+      }
+    }
+  ]
+}

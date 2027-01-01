@@ -1,0 +1,38 @@
+title: Administrative Share Accessed Remotely
+id: 1b4d9f0a-6c2e-4a7b-c9d0-3e4f5a6b7c19
+status: stable
+description: The C$ or ADMIN$ share was opened from another host (Security event 5140). IPC$ and local access are ignored.
+author: Cerberus SIEM
+level: medium
+tags:
+  - attack.lateral_movement
+  - attack.t1021.002
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID: 5140
+    ShareName|endswith:
+      - '\C$'
+      - '\ADMIN$'
+  local:
+    IpAddress:
+      - '127.0.0.1'
+      - '::1'
+      - '-'
+  condition: selection and not local
+falsepositives:
+  - Administrators and management tools that copy files over admin shares
+cerberus:
+  rule_id: SIGMA_ADMIN_SHARE_01
+  summary: '{ShareName} opened on {host} from {IpAddress}{by_user}'
+  dedup:
+    key: '{rule_id}|{host}|{IpAddress}|{SubjectUserName}'
+    cooldown_seconds: 900
+  guidance:
+    what: The C$ and ADMIN$ shares give full access to the disk and Windows folder, and are used to copy tools to a host before running them remotely.
+    steps:
+      - Identify the source host and account and ask whether it was administrative work.
+      - Look for a service install or a new process right after the access.
+      - If unexpected, block the source and reset the account's password.

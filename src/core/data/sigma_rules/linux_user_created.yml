@@ -1,0 +1,29 @@
+title: Linux User Created
+id: 7b0d5f6a-2c8e-4a3b-c5d6-9e0f1a2b3c25
+status: stable
+description: useradd created a local user ("new user:" in the auth log).
+author: Cerberus SIEM
+level: medium
+tags:
+  - attack.persistence
+  - attack.t1136.001
+logsource:
+  product: linux
+  service: auth
+detection:
+  program:
+    event_id: useradd
+  keywords:
+    - 'new user: name='
+  condition: program and keywords
+falsepositives:
+  - Administrators or package installs adding users (package system users usually have a UID below 1000)
+cerberus:
+  rule_id: SIGMA_LINUX_USER_CREATED_01
+  summary: 'Local user {user} created on {host}'
+  guidance:
+    what: A new local account gives an attacker a way back in that survives password resets of existing users.
+    steps:
+      - Check the UID, home and shell of the new user in the evidence and in /etc/passwd.
+      - Confirm someone requested it, or that a package created it.
+      - If not, lock it ('usermod -L <name>') and look at who ran useradd (sudo lines just before).

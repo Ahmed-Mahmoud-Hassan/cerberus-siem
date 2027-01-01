@@ -1,0 +1,37 @@
+title: Audit Policy Changed
+id: 5b8d3f4a-0c6e-4a1b-c3d4-7e8f9a0b1c13
+status: stable
+description: The system audit policy was changed (Security event 4719). Raised to high when auditing for a category is removed.
+author: Cerberus SIEM
+level: medium
+tags:
+  - attack.defense_evasion
+  - attack.t1562.002
+logsource:
+  product: windows
+  service: security
+detection:
+  selection:
+    EventID: 4719
+  computer_account:
+    SubjectUserName|endswith: '$'
+  removed:
+    AuditPolicyChanges|contains:
+      - '%%8448'
+      - '%%8450'
+      - 'removed'
+  condition: selection and (removed or not computer_account)
+falsepositives:
+  - Administrators tuning audit settings with auditpol or local policy
+cerberus:
+  rule_id: SIGMA_AUDIT_POLICY_01
+  summary: '{summary} on {host}'
+  raise_level:
+    condition: removed
+    level: high
+  guidance:
+    what: Turning auditing off stops Windows from recording activity, so later steps of an attack leave no trace.
+    steps:
+      - Read the category and change in the evidence (removed means auditing was turned off).
+      - Run 'auditpol /get /category:*' on the host to see the current settings.
+      - Restore the expected policy and ask the account that changed it why.

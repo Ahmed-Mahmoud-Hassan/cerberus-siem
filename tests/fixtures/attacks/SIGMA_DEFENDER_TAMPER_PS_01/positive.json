@@ -1,0 +1,26 @@
+{
+  "rule_id": "SIGMA_DEFENDER_TAMPER_PS_01",
+  "expect": {
+    "rule_id": "SIGMA_DEFENDER_TAMPER_PS_01",
+    "count": 1,
+    "severity": "HIGH",
+    "techniques": [
+      "T1562.001"
+    ]
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 4104,
+      "channel": "Microsoft-Windows-PowerShell/Operational",
+      "level": 5,
+      "data": {
+        "MessageNumber": "1",
+        "MessageTotal": "1",
+        "ScriptBlockText": "Set-MpPreference -DisableRealtimeMonitoring $true",
+        "ScriptBlockId": "6e2a5a0c-1111-4a2b-9c3d-0123456789ab"
+      }
+    }
+  ]
+}

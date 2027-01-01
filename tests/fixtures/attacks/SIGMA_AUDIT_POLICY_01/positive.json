@@ -1,0 +1,26 @@
+{
+  "rule_id": "SIGMA_AUDIT_POLICY_01",
+  "expect": {
+    "rule_id": "SIGMA_AUDIT_POLICY_01",
+    "count": 1,
+    "severity": "HIGH",
+    "techniques": [
+      "T1562.002"
+    ]
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 4719,
+      "data": {
+        "SubjectUserName": "j.doe",
+        "SubjectLogonId": "0x3a1f2",
+        "CategoryId": "%%8274",
+        "SubcategoryId": "%%12801",
+        "SubcategoryGuid": "{0cce921d-69ae-11d9-bed3-505054503030}",
+        "AuditPolicyChanges": "%%8448, %%8450"
+      }
+    }
+  ]
+}

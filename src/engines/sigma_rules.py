@@ -23,7 +23,8 @@ rule never runs half-translated. Rejections are *invalid* (broken rule) or *unsu
 -----------------------------------------------------------------------------------------
 ``rule_id``, ``title`` (alert title), ``category``, ``requires`` (telemetry flags, ``a|b``
 means either), ``dedup: {key, cooldown_seconds}``, ``summary`` template,
-``guidance: {what, steps}``, ``raise_level: {condition, level}``.
+``guidance: {what, steps}``, ``raise_level: {condition, level}``, ``link_same_file`` (true: a new
+alert gets a note on every open alert for the same file and host, e.g. Defender detections).
 
 Field resolution: raw event field → Sigma alias → normalized key (``LogEvent`` attribute).
 """
@@ -60,17 +61,20 @@ CORRELATION_TYPES = ("event_count", "value_count")
 UNSUPPORTED_CORRELATIONS = ("temporal", "temporal_ordered", "value_sum", "value_avg", "value_percentile",
                             "value_median")
 TELEMETRY_FLAGS = ("security_log", "sysmon", "cmdline_auditing", "scriptblock_logging", "linux_syslog",
-                   "file_monitor")
+                   "file_monitor", "defender_log")
 
 # tactic → alert category (first tactic tag wins)
 TACTIC_CATEGORY = {
     "credential-access": "Credential Access", "persistence": "Persistence", "execution": "Execution",
     "initial-access": "Initial Access", "command-and-control": "Command and Control",
+    "defense-evasion": "Defense Evasion", "privilege-escalation": "Privilege Escalation",
+    "lateral-movement": "Lateral Movement", "discovery": "Discovery", "impact": "Impact",
 }
 
 SECURITY = "Security"
 SYSMON = "Microsoft-Windows-Sysmon/Operational"
 POWERSHELL = "Microsoft-Windows-PowerShell/Operational"
+DEFENDER = "Microsoft-Windows-Windows Defender/Operational"
 
 # logsource → dispatch keys (os_source, channel, event_id); None = any
 _CATEGORY_DISPATCH: dict[str, list[tuple[str | None, str | None, str | None]]] = {
@@ -78,10 +82,13 @@ _CATEGORY_DISPATCH: dict[str, list[tuple[str | None, str | None, str | None]]] =
     "ps_script": [("Windows", POWERSHELL, "4104")],
     "file_event": [("Windows", "watchdog", None), ("Linux", "watchdog", None), ("Windows", SYSMON, "SYSMON-11")],
     "network_connection": [("Windows", SYSMON, "SYSMON-3")],
+    "process_access": [("Windows", SYSMON, "SYSMON-10")],
+    "registry_set": [("Windows", SYSMON, "SYSMON-13")],
+    "registry_event": [("Windows", SYSMON, "SYSMON-13")],     # only value-set (13) is parsed
 }
 _SERVICE_CHANNEL = {
     "security": SECURITY, "system": "System", "application": "Application", "sysmon": SYSMON,
-    "powershell": POWERSHELL,
+    "powershell": POWERSHELL, "windefend": DEFENDER,
 }
 _LINUX_SERVICE_PROGRAMS = {
     "cron": ("crontab", "CRON", "cron"), "sshd": ("sshd",), "sudo": ("sudo",), "auth": None, "syslog": None,
@@ -99,6 +106,10 @@ FIELD_ALIASES: dict[str, tuple[str, ...]] = {
     "TargetFilename": ("TargetFilename",),
     "SourceIp": ("IpAddress",),
     "IpAddress": ("SourceIp",),
+    "Provider_Name": ("Provider",),
+    # Defender Operational names its fields with spaces; Sigma rules write them without
+    "NewValue": ("New Value",), "OldValue": ("Old Value",), "ThreatName": ("Threat Name",),
+    "SeverityName": ("Severity Name",), "ActionName": ("Action Name",), "DetectionUser": ("Detection User",),
 }
 # Sigma / normalized field → LogEvent attribute
 NORMALIZED_FIELDS: dict[str, str] = {
@@ -334,13 +345,13 @@ def _compile_value_test(values: list[Any], modifiers: list[str], where: str) -> 
                 raise SigmaError(f"{where}: bad regular expression {v!r}: {exc}") from exc
             test_groups.append([lambda s, p=pat: p.search(s) is not None])
     else:
-        test_groups = []
+        raw_groups: list[list[Any]] = []
         for group in groups:
-            alts: list[Callable[[str], bool] | None] = []
-            for v in group:
-                for variant in (_windash(str(v)) if "windash" in modifiers and v is not None else [v]):
-                    alts.append(None if variant is None else _string_test(variant, modifiers, cased))
-            test_groups.append(alts)
+            raw_groups.append([variant for v in group for variant in
+                               (_windash(str(v)) if "windash" in modifiers and v is not None else [v])])
+        if not want_all and len(raw_groups) > 1:
+            raw_groups = [[a for g in raw_groups for a in g]]      # any value matches: one group
+        test_groups = [_compile_alternatives(g, modifiers, cased) for g in raw_groups]
 
     def group_hit(alts: list[Callable[[str], bool] | None], value: Any) -> bool:
         for t in alts:
@@ -359,6 +370,69 @@ def _compile_value_test(values: list[Any], modifiers: list[str], where: str) -> 
     return check
 
 
+# One-entry cache: the rules for an event test the same long text (a script block, a command
+# line) one after another, so it is lowercased once. Swapped as one tuple, so it is thread-safe.
+_LOWER: tuple[str, str] = ("", "")
+
+
+def _lower(s: str) -> str:
+    global _LOWER
+    cached = _LOWER
+    if cached[0] is s:
+        return cached[1]
+    low = s.lower()
+    _LOWER = (s, low)
+    return low
+
+
+def _literal_of(v: Any, modifiers: list[str], cased: bool) -> tuple[str, str] | None:
+    """(kind, literal) when ``v`` has no wildcard: kind is contains / startswith / endswith / exact."""
+    toks = _tokens(str(v))
+    if any(t is _WILD or t is _ONE for t in toks):
+        return None
+    kind = next((m for m in ("contains", "startswith", "endswith") if m in modifiers), "exact")
+    lit = "".join(toks)
+    return kind, (lit if cased else lit.lower())
+
+
+def _compile_alternatives(variants: list[Any], modifiers: list[str],
+                          cased: bool) -> list[Callable[[str], bool] | None]:
+    """One OR-group of values → tests. Plain literals of one kind are tested in a single call
+    (a set for exact values, a tuple for prefixes / suffixes, one loop for substrings); values
+    with wildcards keep their own test; None stands for Sigma 'null'."""
+    by_kind: dict[str, list[str]] = {}
+    out: list[Callable[[str], bool] | None] = []
+    for v in variants:
+        if v is None:
+            out.append(None)
+            continue
+        spec = _literal_of(v, modifiers, cased)
+        if spec is None:
+            out.append(_string_test(v, modifiers, cased))
+        else:
+            by_kind.setdefault(spec[0], []).append(spec[1])
+    norm: Callable[[str], str] = (lambda x: x) if cased else _lower
+    for kind, lits in by_kind.items():
+        if kind == "exact":
+            values = frozenset(lits)
+            out.append(lambda s, vs=values: norm(s) in vs)
+        elif kind == "startswith":
+            out.append(lambda s, t=tuple(lits): norm(s).startswith(t))
+        elif kind == "endswith":
+            out.append(lambda s, t=tuple(lits): norm(s).endswith(t))
+        else:
+            needles = tuple(lits)
+
+            def has_any(s: str, t: tuple[str, ...] = needles) -> bool:
+                low = norm(s)
+                for n in t:
+                    if n in low:
+                        return True
+                return False
+            out.append(has_any)
+    return out
+
+
 def _string_test(v: Any, modifiers: list[str], cased: bool) -> Callable[[str], bool]:
     toks = _tokens(str(v))
     if "contains" in modifiers:
@@ -367,6 +441,18 @@ def _string_test(v: Any, modifiers: list[str], cased: bool) -> Callable[[str], b
         toks = [*toks, _WILD]
     elif "endswith" in modifiers:
         toks = [_WILD, *toks]
+    inner = toks[1:-1] if "contains" in modifiers else toks[:-1] if "startswith" in modifiers else \
+        toks[1:] if "endswith" in modifiers else None
+    if inner is not None and not any(t is _WILD or t is _ONE for t in inner):
+        # plain literal: substring / prefix / suffix test, much faster than an anchored .* regex on long text
+        lit = "".join(inner)
+        if not cased:
+            lit = lit.lower()
+        op = (str.__contains__ if "contains" in modifiers else
+              str.startswith if "startswith" in modifiers else str.endswith)
+        if cased:
+            return lambda s: op(s, lit)
+        return lambda s: op(_lower(s), lit)
     if any(t is _WILD or t is _ONE for t in toks):
         rx = _token_regex(toks, cased)
         return lambda s: rx.match(s) is not None
@@ -569,6 +655,7 @@ class SigmaRuleDef:
     dispatch: list[tuple[str | None, str | None, str | None]]
     matcher: Matcher
     raise_level: tuple[Matcher, str] | None = None
+    link_same_file: bool = False   # cerberus.link_same_file: note the alert on open alerts for the same file
     inferred: list[str] = field(default_factory=list)   # which settings were defaulted (for the inspector)
     builtin: bool = False
     name: str = ""                 # Sigma 'name': how correlation rules refer to this rule
@@ -637,10 +724,16 @@ def _infer_requires(logsource: dict[str, str]) -> list[str]:
         return ["security_log"]
     if service == "sysmon":
         return ["sysmon"]
+    if service == "windefend":
+        return ["defender_log"]
+    if category in ("process_access", "registry_set", "registry_event"):
+        return ["sysmon"]
     if category == "process_creation":
         return ["cmdline_auditing|sysmon"]
     if category == "network_connection":
         return ["sysmon"]
+    if category == "ps_script":
+        return ["scriptblock_logging"]
     if category == "file_event":
         return ["file_monitor|sysmon"]
     return []
@@ -687,19 +780,27 @@ def _narrow_by_event_id(dispatch: list[tuple[str | None, str | None, str | None]
     terms.append(cur)
     names = [t[0] for t in terms if len(t) == 1]
     ids: set[str] | None = None
+    programs: set[str] | None = None        # Linux: event_id is the syslog program name
     for n in names:
         sel = detection.get(n)
-        if isinstance(sel, dict) and "EventID" in sel:
+        if not isinstance(sel, dict):
+            continue
+        if ids is None and "EventID" in sel:
             vals = sel["EventID"] if isinstance(sel["EventID"], list) else [sel["EventID"]]
             if all(isinstance(v, int) or str(v).isdigit() for v in vals):
                 ids = {str(v) for v in vals}
-                break
-    if not ids:
+        if programs is None and "event_id" in sel:
+            vals = sel["event_id"] if isinstance(sel["event_id"], list) else [sel["event_id"]]
+            if vals and all(isinstance(v, str) and re.fullmatch(r"[\w.-]+", v) for v in vals):
+                programs = set(vals)
+    if not ids and not programs:
         return dispatch
     out = []
     for os_src, ch, eid in dispatch:
-        if eid is None and ch is not None:
+        if eid is None and ch is not None and ids:
             out.extend((os_src, ch, i) for i in sorted(ids))
+        elif eid is None and ch is None and os_src == "Linux" and programs:
+            out.extend((os_src, None, prog) for prog in sorted(programs))
         else:
             out.append((os_src, ch, eid))
     return out
@@ -760,6 +861,9 @@ def parse_rule(doc: Any, path: str, builtin: bool = False) -> SigmaRuleDef:
             raise SigmaError(f"{name}: cerberus.raise_level.level {rl_level!r} is not a Sigma level")
         rl_matcher, _ = compile_condition(str(rl["condition"]), selections, f"{name}: cerberus.raise_level")
         raise_level = (rl_matcher, rl_level)
+    link_same_file = c["ext"].get("link_same_file", False)
+    if not isinstance(link_same_file, bool):
+        raise SigmaError(f"{name}: cerberus.link_same_file must be true or false")
 
     dispatch = _narrow_by_event_id(_dispatch_for(logsource, name), detection, condition)
     return SigmaRuleDef(
@@ -770,6 +874,7 @@ def parse_rule(doc: Any, path: str, builtin: bool = False) -> SigmaRuleDef:
         dedup_key=c["dedup_key"], cooldown_seconds=c["cooldown"], summary_template=c["summary"],
         guidance_what=c["what"], guidance_steps=c["steps"], dispatch=dispatch, matcher=matcher,
         raise_level=raise_level, inferred=c["inferred"], builtin=builtin, name=str(doc.get("name") or "").strip(),
+        link_same_file=link_same_file,
     )
 
 

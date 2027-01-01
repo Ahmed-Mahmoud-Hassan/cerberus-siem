@@ -96,9 +96,9 @@ class ThresholdTests(ConfigTestCase):
         reloaded = ConfigRulesLoader(self.db, thresholds_path=self.cfg_dir / "thresholds.yaml", emit=False)
         self.assertEqual(reloaded.load_thresholds()["brute_force"]["window_seconds"], 45)
         details = [e.details for e in self.db.list_audit()]
-        self.assertIn("Threshold updated (Brute-Force: 5 → 6)", details)
-        self.assertIn("Threshold updated (Time Window: 60s → 45s)", details)
-        self.assertTrue(any(d.startswith("Config updated (temp_drops.watch_paths:") for d in details))
+        self.assertIn("Threshold updated (Brute-Force failed logins: 5 → 6)", details)
+        self.assertIn("Threshold updated (Brute-Force window: 60s → 45s)", details)
+        self.assertTrue(any(d.startswith("Threshold updated (Temp watch paths: +D:\\Drops") for d in details))
         self.assertTrue(self.db.verify_audit_chain())
 
     def test_noop_save_writes_no_audit(self) -> None:

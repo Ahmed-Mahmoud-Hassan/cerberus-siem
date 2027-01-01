@@ -1,0 +1,22 @@
+{
+  "rule_id": "SIGMA_PS_OBFUSCATION_01",
+  "expect": {
+    "rule_id": "SIGMA_PS_OBFUSCATION_01",
+    "count": 0
+  },
+  "events": [
+    {
+      "kind": "windows",
+      "t": 0,
+      "event_id": 4104,
+      "channel": "Microsoft-Windows-PowerShell/Operational",
+      "level": 5,
+      "data": {
+        "MessageNumber": "1",
+        "MessageTotal": "1",
+        "ScriptBlockText": "$parts = -join ('a', 'b', 'c'); Write-Host \"Line1`r`nLine2 $parts\"; $first = [char]65",
+        "ScriptBlockId": "6e2a5a0c-1111-4a2b-9c3d-0123456789ab"
+      }
+    }
+  ]
+}

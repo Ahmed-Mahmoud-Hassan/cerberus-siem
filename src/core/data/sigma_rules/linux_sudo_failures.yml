@@ -1,0 +1,46 @@
+title: Failed sudo Password (building block)
+name: cerberus_linux_sudo_failure
+id: 5f8b3d4e-0a6c-4e1f-a3b4-7c8d9e0f1a23
+status: stable
+description: sudo logged incorrect password attempts.
+author: Cerberus SIEM
+level: low
+logsource:
+  product: linux
+  service: sudo
+detection:
+  keywords:
+    - 'incorrect password attempt'
+  condition: keywords
+cerberus:
+  rule_id: SIGMA_SUDO_FAILURE_BASE_01
+---
+title: Repeated sudo Password Failures
+id: 6a9c4e5f-1b7d-4f2a-b4c5-8d9e0f1a2b24
+status: stable
+description: The same user failed the sudo password 3 or more times within 5 minutes.
+author: Cerberus SIEM
+level: medium
+tags:
+  - attack.privilege_escalation
+  - attack.t1548.003
+correlation:
+  type: event_count
+  rules:
+    - cerberus_linux_sudo_failure
+  group-by:
+    - User
+  timespan: 5m
+  condition:
+    gte: 3
+falsepositives:
+  - A user who forgot their password
+cerberus:
+  rule_id: SIGMA_SUDO_FAILURES_01
+  summary: '{count} failed sudo attempts{for_group} on {host} within {window}'
+  guidance:
+    what: Repeated sudo failures can mean someone with a user's session is guessing the password to become root.
+    steps:
+      - Ask the user whether they were the one using sudo.
+      - Check how they logged on (ssh source address in auth.log) and whether a later sudo succeeded.
+      - If not the user, lock the account and review the session.

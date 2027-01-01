@@ -278,6 +278,17 @@ def summary_text(summary: dict[str, Any]) -> str:
         if c.get(k):
             parts.append(f"{c[k]} {k.lower()}")
     text = "Detections: " + " · ".join(parts)
-    if summary.get("needs"):
-        text += " (needs " + " / ".join(sorted(summary["needs"])) + ")"
+    sources = needed_sources(summary.get("needs") or {})
+    if sources:
+        text += " (needs " + ", ".join(sources) + ")"
     return text
+
+
+def needed_sources(needs: dict[str, int]) -> list[str]:
+    """Each missing source once, most-needed first. ``needs`` keys can name alternatives
+    ('command-line auditing or Sysmon'); each alternative counts for that source."""
+    counts: dict[str, int] = {}
+    for lbl, n in needs.items():
+        for source in lbl.split(" or "):
+            counts[source] = counts.get(source, 0) + n
+    return sorted(counts, key=lambda s: (-counts[s], s.lower()))

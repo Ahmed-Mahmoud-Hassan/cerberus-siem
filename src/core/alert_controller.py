@@ -147,6 +147,23 @@ class AlertIncidentController(QObject):
         bus().alert_updated.emit(alert_id, current.status, current.status)
         return False
 
+    def link_same_file(self, alert_id: int) -> list[int]:
+        """A new alert from a rule with ``cerberus: link_same_file`` (Microsoft Defender detections):
+        tie it to every open alert on the same file and host with a System note on both sides.
+        Returns the ids of the alerts it was linked to."""
+        new = self.db.get_alert(alert_id)
+        if new is None or not new.file_path:
+            return []
+        others = self.db.find_active_alerts_by_file(new.file_path, new.host, exclude_id=alert_id)
+        for other in others:
+            self.add_system_note(other.id, f"Related alert {new.display_id} ({new.title}) was raised for "
+                                           f"the same file {new.file_path}: {new.summary}")
+            bus().alert_updated.emit(other.id, other.status, other.status)
+        if others:
+            self.add_system_note(alert_id, "Same file as open alert(s) " + ", ".join(
+                f"{o.display_id} ({o.title})" for o in others) + ".")
+        return [o.id for o in others if o.id is not None]
+
     def create_incident_from_scan(self, scan_id: int) -> int:
         """Analyst 'Create Incident' on a SUSPICIOUS (or other) result: MEDIUM, Open."""
         scan = self.db.get_scan_result(scan_id)
